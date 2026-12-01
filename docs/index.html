@@ -10,7 +10,7 @@
     <title>Senderban: block a sender on every mail account</title>
     <meta
       name="description"
-      content="Block a sender once, from the Windows notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source."
+      content="Block a sender once, from the new-mail notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://senderban.com/" />
@@ -19,7 +19,7 @@
     <meta property="og:title" content="Senderban: block a sender on every mail account" />
     <meta
       property="og:description"
-      content="Block a sender once, from the Windows notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source."
+      content="Block a sender once, from the new-mail notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source."
     />
     <meta property="og:url" content="https://senderban.com/" />
     <meta property="og:image" content="https://senderban.com/assets/og.png" />
@@ -35,11 +35,11 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "Senderban",
-        "description": "Block a sender once, from the Windows notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source.",
+        "description": "Block a sender once, from the new-mail notification, on every mail account you add. Where the provider allows it, the rule lives on its server, so it holds on your phone too. Free and open source.",
         "url": "https://senderban.com/",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows",
-        "softwareVersion": "0.3.3",
+        "softwareVersion": "0.4.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "downloadUrl": "https://github.com/senderban/senderban/releases/latest",
         "installUrl": "https://apps.microsoft.com/detail/9P73H1CNW9ZP",
@@ -80,15 +80,15 @@
     <main id="main" tabindex="-1">
       <div class="wrap hero">
         <div>
-          <p class="eyebrow">v0.3 · Windows · free and open source</p>
+          <p class="eyebrow">v0.4 · Windows · free and open source</p>
           <h1>
             Block a sender once. On every account. On the server where the provider allows it.
           </h1>
           <p class="lead">
-            When unwanted mail arrives, the Windows notification offers the block. One click writes
-            the rule on your mail provider's own server where it offers one, so it holds on your
-            phone, in webmail and in whichever mail client you use. On a plain IMAP mailbox
-            Senderban moves the mail itself while it runs.
+            When unwanted mail arrives, a small card at the corner of the screen offers the block.
+            One click writes the rule on your mail provider's own server where it offers one, so it
+            holds on your phone, in webmail and in whichever mail client you use. On a plain IMAP
+            mailbox Senderban moves the mail itself while it runs.
           </p>
           <div class="actions">
             <a class="button primary" href="https://apps.microsoft.com/detail/9P73H1CNW9ZP"
@@ -99,8 +99,8 @@
             >
           </div>
           <p class="fineprint">
-            Version 0.3.2 from the Store does not start with Windows; the installer version can,
-            once you switch it on.
+            The Store version asks Windows to start it at sign-in once you have opened it; the
+            installer version can, once you switch it on.
             <a href="#which">Store or installer?</a> Early release: start with a mailbox you can
             afford to experiment on.
           </p>
@@ -135,27 +135,34 @@
             <div class="toast">
               <div class="toast-app">
                 <img src="/assets/icon.png" alt="" width="16" height="16" /><span>Senderban</span
-                ><span>now</span>
+                ><span>✕</span>
               </div>
-              <p class="toast-sender">🚫 deals.example</p>
-              <div class="toast-row">
+              <div class="toast-id">
+                <img src="/assets/icon.png" alt="" width="40" height="40" />
                 <div>
-                  <p class="toast-small">offers@deals.example</p>
-                  <p class="toast-subject">Last chance: 80% off everything</p>
-                  <p class="toast-small">To: you@example.com</p>
+                  <p class="toast-title">Deal Hunter · deals.example</p>
+                  <p class="toast-small">Last chance: 80% off everything</p>
                 </div>
+              </div>
+              <div class="toast-row">
+                <p class="toast-facts">
+                  <span>From</span><span class="addr">offers@<b>deals.example</b></span
+                  ><span>To</span><span class="addr">you@<b>example.com</b></span>
+                </p>
                 <div class="toast-score">
                   <p class="toast-small">Spam 7.4</p>
                   <strong><span class="dot"></span>high</strong>
                 </div>
               </div>
               <div class="toast-strip"></div>
-              <div class="toast-select">Only this sender</div>
+              <div class="toast-scope">
+                <span class="on">Only this sender</span><span>Whole domain</span>
+              </div>
               <div class="toast-buttons"><span>Junk</span><span>Trash</span><span>Mute</span></div>
             </div>
           </div>
           <figcaption>
-            Drawn with sample data: the notification that offers the block, and the rule one click
+            Drawn with sample data: the new-mail card that offers the block, and the rule one click
             writes where the provider has one. Later mail from that sender goes to Junk.
           </figcaption>
         </figure>
@@ -179,8 +186,9 @@
             <li>
               <h3>Mail arrives</h3>
               <p>
-                A notification shows the sender, the subject and, where the server adds one, the
-                spam score. The text of the mail is never read.
+                A card at the bottom right shows the sender's name and domain, the subject, From and
+                To and, where the server adds one, the spam score. The text of the mail is never
+                read. Missed it? Recent mail lists the newest mail with the same buttons.
               </p>
             </li>
             <li>
@@ -207,7 +215,7 @@
               <h3>Mute</h3>
               <p>
                 Some senders you don't want to block and don't want to hear about. Mute on the
-                notification keeps them quiet, and the Don't ask again page takes them back.
+                notification keeps them quiet, and the Muted senders page takes them back.
               </p>
             </div>
             <div>
@@ -340,12 +348,12 @@
           <h2>What it reads and writes</h2>
           <ul>
             <li>
-              Uses the From and Subject of a newly arrived message, plus the server's spam score
-              where there is one and, on IMAP accounts from version 0.3.3, the time the server
-              received it, on your device. From version 0.4.0, when you open the Recent mail page,
-              the same fields of the 10 newest messages in each inbox, kept in memory only. On a
-              plain IMAP mailbox it also reads the sender of the last 30 days of the Inbox when you
-              block someone, and keeps nothing of them.
+              Uses the From line (address and display name) and Subject of a newly arrived message,
+              plus the server's spam score where there is one and, on IMAP accounts from version
+              0.3.3, the time the server received it, on your device. From version 0.4.0, when you
+              open the Recent mail page, the same fields of the 10 newest messages in each inbox,
+              kept in memory only. On a plain IMAP mailbox it also reads the sender of the last 30
+              days of the Inbox when you block someone, and keeps nothing of them.
             </li>
             <li>
               Never reads message bodies. There is no Senderban server, no account and no tracking.
@@ -397,9 +405,10 @@
               asks GitHub once a day whether a newer version is out and leaves the download to you.
             </p>
             <p>
-              Version 0.3.2 from the Store does not start by itself when you sign in to Windows, so
-              open it from the Start menu after a restart; the installer has a switch for that in
-              Settings, off until you turn it on. Install one of the two, not both.
+              From version 0.3.3 the Store version asks Windows to start it when you sign in, after
+              you have opened it once; Windows Settings, Apps, Startup turns that off. The installer
+              has a switch for it in Settings, off until you turn it on. Install one of the two, not
+              both.
             </p>
           </details>
           <details>

@@ -1,8 +1,8 @@
 # Senderban: block a sender once, on every mail account you add
 
-> Senderban is a free, open-source Windows tray app. When a new mail arrives it shows a Windows notification; one click writes the block as a rule on the mail provider's own server (a Gmail filter, a Sieve script, an Outlook rule) where the provider allows it, so the block also holds on your phone and in webmail. It is not an email client: it does not send, sync or search mail and does not download message bodies.
+> Senderban is a free, open-source Windows tray app. When a new mail arrives it shows a small card in the corner of the screen; one click writes the block as a rule on the mail provider's own server (a Gmail filter, a Sieve script, an Outlook rule) where the provider allows it, so the block also holds on your phone and in webmail. It is not an email client: it does not send, sync or search mail and does not download message bodies.
 
-Developer: Alim Köse. License: Apache-2.0. Current release: v0.3.3 (2026-11-23). Source: https://github.com/senderban/senderban. Download: Microsoft Store (https://apps.microsoft.com/detail/9P73H1CNW9ZP) or the installer on GitHub (https://github.com/senderban/senderban/releases/latest).
+Developer: Alim Köse. License: Apache-2.0. Current release: v0.4.0 (2026-12-01). Source: https://github.com/senderban/senderban. Download: Microsoft Store (https://apps.microsoft.com/detail/9P73H1CNW9ZP) or the installer on GitHub (https://github.com/senderban/senderban/releases/latest).
 
 ## Site Structure
 - [Home](https://senderban.com/): what Senderban does, the provider list and how to download it
@@ -21,7 +21,8 @@ Developer: Alim Köse. License: Apache-2.0. Current release: v0.3.3 (2026-11-23)
 - [Contact](https://senderban.com/contact/): GitHub issues, private security reports, sponsoring; no support inbox
 
 ## What It Does
-- Shows a notification for each new mail with one button per action: Junk, Trash, Block (only after the person turns it on in Settings, on a server that can refuse a sender) and Mute (no block, no more notifications for that sender). A list above the buttons picks Only this sender or Whole domain.
+- Shows each new mail in its own small window at the bottom right of the screen: the sender's name and domain, the subject, From and the mailbox it came to, a choice of Only this sender or Whole domain, and one button per action: Junk, Trash, Block (only after the person turns it on in Settings, on a server that can refuse a sender; greyed out while Whole domain is chosen) and Mute (no block, no more notifications for that sender). A Gmail card has Trash and Mute only. If picked in Settings, or while Windows says not to interrupt (full-screen app, presentation, locked screen), a Windows notification is used instead.
+- Lists the 10 newest mails of each mailbox on a Recent mail page, with the same buttons, read only when the page is opened and kept in memory for up to 3 minutes.
 - Writes the block as a rule on the provider's server: a Gmail filter, a Sieve script (MXroute and other ManageSieve servers) or an Outlook message rule. The block list is shared by all accounts and every block can be undone in the Blocked senders window.
 - On iCloud and other IMAP-only providers it moves the mail itself while the app runs.
 - Offers an optional per-mailbox spam-score filter on mail servers that add a spam score.
@@ -31,7 +32,7 @@ Developer: Alim Köse. License: Apache-2.0. Current release: v0.3.3 (2026-11-23)
 
 ## What It Does Not Do
 - It is not an email client and does not send, sync, search or download message bodies.
-- It runs on Windows only today. The installer from GitHub is unsigned; the Microsoft Store version is signed by Microsoft and updated by the Store. Version 0.3.2 from the Store does not start by itself at sign-in; the installer has a switch for that.
+- It runs on Windows only today. The installer from GitHub is unsigned; the Microsoft Store version is signed by Microsoft and updated by the Store. From version 0.3.3 the Store version asks Windows to start it at sign-in once it has been opened; the installer has a switch for that, off by default.
 - Gmail has no whole-domain block through Senderban, because a Gmail `from:` filter also matches display names and look-alike domains; Gmail takes single addresses.
 - Outlook: a personal account was measured; a work or school account was not.
 - On IMAP-only providers (iCloud, Yahoo and similar) there is no server rule: with Senderban closed, a blocked sender's mail stays in the inbox.

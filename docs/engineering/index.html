@@ -63,7 +63,7 @@
         <ul class="facts" aria-label="At a glance">
           <li><strong>TypeScript</strong><span>strict, Node 24, Electron</span></li>
           <li><strong>5 adapters</strong><span>Gmail, Graph, ManageSieve, MXroute, IMAP</span></li>
-          <li><strong>18 ADRs</strong><span>one per decision</span></li>
+          <li><strong>21 ADRs</strong><span>one per decision</span></li>
           <li><strong>0 servers</strong><span>runs on your device only</span></li>
         </ul>
       </div>
@@ -84,7 +84,7 @@
             <div class="arch-layer">
               <p class="arch-name">apps/desktop <small>Electron</small></p>
               <div class="arch-boxes">
-                <span>Tray</span><span>Windows notification</span><span>Blocked senders window</span
+                <span>Tray</span><span>New-mail window</span><span>Blocked senders window</span
                 ><span>Installer</span>
               </div>
             </div>
@@ -358,7 +358,7 @@ gh attestation verify .\Senderban-Setup-X.Y.Z.exe --repo senderban/senderban `
             <li>
               <a
                 href="https://github.com/senderban/senderban/blob/main/docs/adr/0007-native-toasts.md"
-                >Native Windows toasts instead of our own popup</a
+                >Native Windows toasts instead of our own popup (for new mail, replaced by 0021)</a
               >
             </li>
             <li>
@@ -424,6 +424,24 @@ gh attestation verify .\Senderban-Setup-X.Y.Z.exe --repo senderban/senderban `
               <a
                 href="https://github.com/senderban/senderban/blob/main/docs/adr/0018-provider-detection.md"
                 >Finding who runs a mailbox from its address</a
+              >
+            </li>
+            <li>
+              <a
+                href="https://github.com/senderban/senderban/blob/main/docs/adr/0019-microsoft-store.md"
+                >The Store package</a
+              >
+            </li>
+            <li>
+              <a
+                href="https://github.com/senderban/senderban/blob/main/docs/adr/0020-rules-read-back.md"
+                >Reading the rules back</a
+              >
+            </li>
+            <li>
+              <a
+                href="https://github.com/senderban/senderban/blob/main/docs/adr/0021-own-notification-window.md"
+                >Our own notification window for new mail</a
               >
             </li>
           </ol>
