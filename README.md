@@ -1,27 +1,37 @@
 # Senderban
 
-Block a sender once, from the Windows notification, on every mail account you own.
+Block a sender once, from the new-mail notification, on every mail account you own.
 
-> **Status: v0.2, early release.** Windows only. The full loop (new mail, notification, block, next
+> **Status: v0.4, early release.** Windows only. The full loop (new mail, notification, block, next
 > mail filed away, undo) was measured on one real MXroute and one real Gmail account on 2026-10-30;
 > a personal Outlook.com account and iCloud were measured on 2026-11-01. Other providers ran on a
 > local Dovecot server only, see [Provider support](#provider-support). The installer is unsigned.
 > Start with a mailbox you can afford to experiment on.
 
 <picture>
+  <source srcset="docs/assets/shots/notice-dark.webp" media="(prefers-color-scheme: dark)">
+  <img src="docs/assets/shots/notice-light.webp" width="402" alt="Two new-mail cards in Senderban's window, sample data: one with a spam score, Only this sender or Whole domain, and Junk, Trash, Block and Mute; a Gmail one with Trash and Mute and a note that Gmail has no whole-domain option.">
+</picture>
+
+<picture>
+  <source srcset="docs/assets/shots/recent-dark.webp" media="(prefers-color-scheme: dark)">
+  <img src="docs/assets/shots/recent-light.webp" width="720" alt="The Recent mail view: six sample mails from four mailboxes, five with the buttons their notification offers, and the marks Not notified, Muted and Blocked.">
+</picture>
+
+<picture>
   <source srcset="docs/assets/shots/blocked-dark.webp" media="(prefers-color-scheme: dark)">
-  <img src="docs/assets/shots/blocked-light.webp" width="720" alt="The Blocked senders view: five sample senders, each with its block, what Gmail and Other (IMAP) mailboxes do with it, and an Unblock button.">
+  <img src="docs/assets/shots/blocked-light.webp" width="720" alt="The Blocked senders view: 27 sample blocks from four mailboxes, each with the mailbox it came from, where the mail goes, what Gmail and Outlook do with a whole-domain block, and an Unblock button.">
 </picture>
 
 <picture>
   <source srcset="docs/assets/shots/accounts-dark.webp" media="(prefers-color-scheme: dark)">
-  <img src="docs/assets/shots/accounts-light.webp" width="720" alt="The Accounts view: sample MXroute, Other (IMAP), Gmail and Outlook mailboxes with their state, and Block at server and a spam filter on the MXroute domain.">
+  <img src="docs/assets/shots/accounts-light.webp" width="720" alt="The Accounts view: sample MXroute, Gmail and Outlook mailboxes with their state, Block at server switched on for the MXroute domain, and its MXroute API key.">
 </picture>
 
 ## Download
 
 - [Microsoft Store](https://apps.microsoft.com/detail/9P73H1CNW9ZP): signed by Microsoft, updated by
-  the Store. Version 0.3.2 from the Store does not start by itself when you sign in to Windows.
+  the Store. Since 0.3.3 it asks Windows to start it when you sign in, after you have opened it once.
 - [Installer](https://github.com/senderban/senderban/releases/latest): `Senderban-Setup-X.Y.Z.exe`,
   with a switch in Settings to start at sign-in.
 
@@ -43,22 +53,29 @@ gh attestation verify .\Senderban-Setup-X.Y.Z.exe --repo senderban/senderban --s
 
 ## What it does
 
-A new mail arrives. Senderban shows a Windows notification. One click writes a rule on the mail
-provider's own server (a Gmail filter or a Sieve script), so the block also applies on your phone,
+A new mail arrives. Senderban shows it in its own small window at the bottom right of the screen: the
+sender's name and domain, the subject, From and the mailbox it came to, and a choice of **Only this
+sender** or **Whole domain** (a Windows notification instead, if you pick that in **Settings**, and
+while Windows says not to interrupt you, such as during a full-screen app or a presentation). One click writes a rule on the mail provider's own server (a Gmail filter or a Sieve script), so the block also applies on your phone,
 in webmail and in whichever mail client you use. The block list is shared by all your accounts, a
 warning or a failure shows as a notification, and every block can be undone in the **Blocked senders**
 window. **Settings** picks the default action, whether a block that worked is confirmed, and how long
-new-mail notifications stay on screen. **Mute** on a notification stops the questions about a
-sender without blocking it; the **Don't ask again** page lists those senders, filters them and can take them back.
+new-mail notifications stay on screen. **Recent mail** lists the newest mail of each mailbox with the
+same buttons, so a notification you missed can still be answered. **Mute** stops the questions about a
+sender without blocking it; the **Muted senders** page lists those senders, filters them and can take them back.
 Each mailbox on a mail server can also have a **spam filter** in **Accounts**: the server moves mail at or
 over the score you pick, or the notification asks. It needs a mail server that adds a spam score.
 
-| On                | Buttons on the notification                                   | Whole domain |
-| ----------------- | ------------------------------------------------------------- | ------------ |
-| MXroute           | **Junk**, **Trash**, **Block** (once switched on in Settings) | yes          |
-| Other mail server | **Junk**, **Trash**                                           | yes          |
-| Gmail / Workspace | **Trash**                                                     | no           |
-| Other (IMAP)      | **Junk**, **Trash**                                           | yes          |
+| On                | Buttons on the notification                                             | Whole domain |
+| ----------------- | ----------------------------------------------------------------------- | ------------ |
+| MXroute           | **Junk**, **Trash**, **Block** (once switched on in Settings), **Mute** | yes          |
+| Other mail server | **Junk**, **Trash**, **Mute**                                           | yes          |
+| Gmail / Workspace | **Trash**, **Mute**                                                     | no           |
+| Other (IMAP)      | **Junk**, **Trash**, **Mute**                                           | yes          |
+
+On the card in Senderban's window, **Block** is greyed out while **Whole domain** is chosen: a server
+refuses single senders, not a domain. The Windows notification offers a **Domain** button instead, except for
+free mail and your own domain.
 
 **Other (IMAP)** is no rule on a server: Senderban moves the mail itself, only while it runs. With
 Senderban closed a blocked sender's mail stays in the inbox, and your phone sees it. Blocking someone
@@ -82,7 +99,7 @@ It is not an email client. It does not send, sync, search or download message bo
 
 ## What it reads and writes
 
-- **Reads:** only the `From` and `Subject` of a newly arrived message, plus the server's
+- **Reads:** only the `From` line (address and display name) and `Subject` of a newly arrived message, plus the server's
   `X-Spam-Score` header on IMAP accounts, on your device, to build the notification. When you open
   **Recent mail**, the same fields and the time received of the 10 newest messages in each inbox,
   kept in memory only. No message body. Nothing is sent to a Senderban server (there is none). An **Other (IMAP)** mailbox is the

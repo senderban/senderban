@@ -4,17 +4,39 @@ All notable changes are listed here, newest first. Versions follow Semantic Vers
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 
-- **Recent mail**: a page with the 10 newest messages of each mailbox, newest first, with Block and Mute beside each
-  sender, with the notification's own words (Junk or Trash, and Mute). It is read when you open the page and kept only
-  in memory, for up to 3 minutes; nothing is read for it until you open it. A sender Senderban did not notify you about (more mail at once than a notification
-  burst shows, for example) is marked "Not notified". Also in the tray menu.
+- **New mail in Senderban's own window.** New mail shows at the bottom right of the main display: the sender's name with
+  its domain, the subject, From and the mailbox it came to, the spam score where the server gives one, a choice of
+  **Only this sender** or **Whole domain**, and Junk, Trash, Block and Mute. Several mails stack in one window; the pointer on it holds them. With
+  Whole domain chosen, Block stays greyed out ("Block: single senders only"): a server refuses single senders, not a
+  domain. Gmail cards offer Trash and Mute for the sender only, as before.
+- Settings: **Show new mail as** Senderban window or Windows notification. The Windows notification follows Do not
+  disturb and stays in Notification Center. Senderban uses it by itself while Windows says not to interrupt you (a
+  full-screen app, a presentation or a locked screen, for example), when the window cannot be drawn, and for more mail
+  than the window can hold.
+- **Recent mail**: a page with the 10 newest messages of each mailbox, newest first. Each row has the notification's own
+  buttons: Junk, Trash, Block where the server refuses the sender and that switch is on, Mute, and Only this sender or
+  Whole domain where the notification offers it. Gmail rows have Trash and Mute. A choice at the top shows one mailbox.
+  The page is read when you open it and kept only in memory, for up to 3 minutes; nothing is read for it until you open
+  it. A sender Senderban did not notify you about (more mail at once than a notification burst shows, for example) is
+  marked "Not notified". Also in the tray menu.
+- The sender's display name is shown next to its domain. A name made to look like an address or a domain is not shown.
 
 ### Changed
 
 - A click on a notification now opens Recent mail, where the same mail has the same buttons. Before, a click on the
   notification's body showed the notification again. A notice that new messages were not announced opens it too.
+- The **Don't ask again** page is now **Muted senders**, the name of the button that fills it. A search on Blocked
+  senders that finds a muted sender says so and links to it.
+- The Windows notification shows the sender's name with its domain, From and the mailbox it came to, and the Senderban logo. Its new
+  **Domain** button replaces the Only this sender / Whole domain list: it moves the whole domain's mail to your default
+  folder, and is left out where a domain must not be blocked (free mail, your own). When Block, Domain, Junk and Trash
+  all show, Mute moves to the notification's menu. Gmail notifications keep Trash and Mute.
+- A domain block that worked no longer warns that Gmail filters take single addresses while "Confirm each block" is
+  off. With it on, the result starts with that note.
 
 ## [0.3.3] - 2026-11-23
 
