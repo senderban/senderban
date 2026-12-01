@@ -3,7 +3,7 @@ import type { AdapterErrorCode } from "../adapter.js";
 import type { Gate } from "../gate.js";
 import { PollLoop, classifyPollError } from "../watcher/poll-loop.js";
 import type { PollBackoffDetail, PollContext, PollState } from "../watcher/poll-loop.js";
-import { DEFAULT_MAX_PER_DRAIN, sanitizeSubject } from "../watcher/watcher.js";
+import { DEFAULT_MAX_PER_DRAIN, keptFromName, sanitizeSubject } from "../watcher/watcher.js";
 import {
   HISTORY_ID,
   HistoryExpiredError,
@@ -59,6 +59,8 @@ export interface GmailIncoming {
   readonly from: string | null;
   /** Control and bidi characters removed, at most SUBJECT_MAX UTF-16 units. Display only. */
   readonly subject: string;
+  /** As `IncomingMessage.fromName`: the From header's display name, decoded and bounded; absent when none. Display only. */
+  readonly fromName?: string;
 }
 
 export interface GmailCursorStore {
@@ -383,6 +385,7 @@ export class GmailWatcher {
         id: message.id,
         from: sender.ok ? sender.address : null,
         subject: sanitizeSubject(subject),
+        ...(sender.ok ? keptFromName(sender.name) : {}),
       });
     } catch {
       // A consumer bug must not wedge the cursor on one message; it is counted so the log shows it.

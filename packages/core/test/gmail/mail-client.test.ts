@@ -233,7 +233,7 @@ describe("Gmail mail client", () => {
     const message = await client.message(fake.deliver({ from: "Spam <X@Spam.Example>" }));
     expect(message).not.toBe("gone");
     if (message !== "gone")
-      expect(senderOf(message)).toEqual({ ok: true, address: "x@spam.example" });
+      expect(senderOf(message)).toEqual({ ok: true, address: "x@spam.example", name: "Spam" });
   });
 
   it("senderOf: a hidden second From (too long to read) makes the sender untrusted, through the client and the parser together", async () => {

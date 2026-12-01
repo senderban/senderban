@@ -118,13 +118,18 @@ export interface MailToast {
   readonly issuedAt?: number;
   /** Validated lowercase address. */
   readonly sender: string;
+  /**
+   * The name the mail gives its sender, decoded, as the provider handed it (IMAP envelope, Gmail From, Graph `from.emailAddress.name`);
+   * undefined when none. Hostile text: `senderDisplayName` checks it before the toast shows it, and it is never logged.
+   */
+  readonly senderName?: string;
   /** Already sanitised by the watcher (control and bidi characters removed). */
   readonly subject: string;
   /** The account the mail arrived in, as the person knows it. */
   readonly account: string;
   /** SpamAssassin points from the server's header, or null. */
   readonly spamScore: number | null;
-  /** Domain offered in the choice of who the buttons apply to ("Whole domain ..."); null when it must not be offered. */
+  /** Domain the "Domain" button moves to the default folder; null when it must not be offered (no button then). */
   readonly domain: string | null;
   /**
    * True when blocking this sender also puts it on a server-side blacklist (MXroute with the key and the
@@ -198,11 +203,9 @@ export const SPAM_MEDIUM = 2;
 export const SPAM_HIGH = 5;
 
 /** The one line a Gmail toast carries about what is missing (a Gmail filter takes single addresses and Trash only, ADR 0009). */
-const GMAIL_MISSING_NOTE = "Gmail has no whole-domain or block-at-server option";
+export const GMAIL_MISSING_NOTE = "Gmail has no whole-domain or block-at-server option";
 
-/** Marks the first line, the sender the buttons act on. A fixed emoji, so it adds no mail text to the XML; a subject cannot carry it (OUR_MARKS). */
-const SENDER_MARK = "🚫";
-/** Every mark the toast draws itself (the sender mark and the spam dots). */
+/** Every mark a toast draws or drew itself (the 0.3 sender mark and the spam dots): taken out of a subject and a sender's name. */
 const OUR_MARKS = /[🚫🟢🟡🔴]/gu;
 
 /**
@@ -212,24 +215,31 @@ const OUR_MARKS = /[🚫🟢🟡🔴]/gu;
  */
 export const BUTTON_LABEL_MAX = 7;
 
-/** The buttons say what happens; "Mute" puts the sender on the "Don't ask again" list (ADR 0016), a name that does not fit a button. */
+/**
+ * The buttons say what happens; "Mute" puts the sender on the "Don't ask again" list (ADR 0016), a name that does not fit a button.
+ * "Domain" moves the whole domain's mail to the person's default folder (018): the button is the choice of who, so no choice box.
+ */
 export const BUTTON_LABELS = {
   junk: "Junk",
   trash: "Trash",
+  domain: "Domain",
   reject: "Block",
   [QUIET_CHOICE]: "Mute",
 } as const;
 type ButtonAct = keyof typeof BUTTON_LABELS;
 
-/** The choice that says who a button applies to, and its two values. Without the choice (or without an answer) it is the sender. */
+/**
+ * The choice that said who a button applies to, and its two values: drawn by 0.3 and 0.4 toasts (a choice box above the buttons), read
+ * still for such a toast in Windows' list. Without the choice (or without an answer) it is the sender.
+ */
 const SCOPE_INPUT = "scope";
 const SCOPE_SENDER = "sender";
 const SCOPE_DOMAIN = "domain";
 
 /**
  * Unit: characters of a domain. Measured on Windows 11 at 100% (2026-11-10) with a ruler domain: a line of the group does not break
- * inside a domain, it shows 32 characters beside the score column and cuts the END, which is the part that matters; the closed choice box
- * shows 27 after "Whole domain " and cuts with no ellipsis. Three quarters of each leaves room for wide letters. Past these the domain keeps
+ * inside a domain, it shows 32 characters beside the score column and cuts the END, which is the part that matters; the closed choice box of a
+ * 0.3/0.4 toast showed 27 after "Whole domain " and cut with no ellipsis (DOMAIN_CHOICE_MAX, still the Recent row's). Three quarters of each leaves room for wide letters. Past these the domain keeps
  * its end behind a mark. Since 2026-11-12 the domain is the toast's first line, which spans the full width, so 24 is on the safe side
  * there (not measured on that line).
  */
@@ -238,6 +248,27 @@ export const DOMAIN_CHOICE_MAX = 20;
 /** Unit: characters of the part of an address before `@`, on the first line. Past it the part keeps its start behind a mark, so the
  * domain after `@` is never the part Windows cuts. */
 export const LOCAL_PART_MAX = 24;
+
+/**
+ * Unit: UTF-16 units of the address on the From line. Measured on Windows 11 at 100% (018, 2026-11-25): with the label column at weight 1
+ * and the values at 4, a `base` line shows about 32 characters and cuts the END, which hides the domain. 30 keeps a margin for wide
+ * letters. With the score column the values are at 3 of 5: FROM_LINE_SCORED_MAX is that share of 32, not measured.
+ */
+export const FROM_LINE_MAX = 30;
+export const FROM_LINE_SCORED_MAX = 22;
+/** Unit: UTF-16 units of a sender's name read by the check (018: 64); the rest of a longer name is never looked at. */
+export const SENDER_NAME_MAX = 64;
+/**
+ * Unit: columns of the name on the first line, a wide letter (CJK, full-width) counting two. Measured on Windows 11 at 100% (018,
+ * 2026-11-25): a 64-character first line wraps to two lines and is not cut. The name, " · " and the identity (at most DOMAIN_LINE_MAX
+ * plus a mark, or a free-mail address of LOCAL_PART_MAX + 1 + DOMAIN_LINE_MAX) must stay inside those two lines, because Windows cuts
+ * the END, which is where the domain is (security review FLAG-1, 2026-11-26). Past it the name is cut behind a mark.
+ */
+export const SENDER_NAME_COLUMNS = 24;
+/** Unit: columns of the first line that stay inside its two lines (018: 64 characters wrapped and were not cut). */
+export const TITLE_COLUMNS = 64;
+/** Unit: columns. A name with less room than this beside its identity is left off: four letters say nothing. */
+const NAME_COLUMNS_MIN = 4;
 
 /**
  * A long domain keeps its end, with a mark of its own: the end is what tells `paypal.com.attacker.test` from PayPal. Also the Recent
@@ -262,12 +293,90 @@ export function spamLevel(score: number): SpamLevel {
 const SPAM_DOT: Readonly<Record<SpamLevel, string>> = { low: "🟢", medium: "🟡", high: "🔴" };
 
 /**
- * Who the mail is from, as the first line of the toast. A toast closed in the notification centre shows only the line outside the group
+ * What a name loses: controls, every bidi control (U+061C, the marks, embeddings, overrides and isolates) and every code point a font
+ * draws as nothing (zero-width spaces and joiners, soft hyphen, variation selectors, the Hangul fillers, tag characters). Written as
+ * Unicode classes, so this source holds no invisible character itself (security review FLAG-2, FLAG-3, 2026-11-26).
+ */
+const INVISIBLE = /[\p{Cc}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]/gu;
+/** A name that reads as a domain (`bank.example`, `Bank.Example Support`): it would pass for the identity that follows it. */
+const DOMAIN_LIKE = /[\p{L}\p{N}][\p{L}\p{N}-]*\.[\p{L}]{2,}/u;
+/** Letters a font draws two columns wide: CJK, Hangul, full-width forms, most emoji. */
+const WIDE =
+  /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u;
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Between the name and the identity on the first line. A name holding it (or a look-alike) is not shown. */
+const SEPARATOR = " · ";
+
+/** The name cut to `columns`, a wide letter counting two; whole code points only, the cut marked (the mark takes one column). */
+function cutToColumns(name: string, columns: number): string {
+  // Whole graphemes: a cut never splits an emoji sequence or a letter from its accent.
+  const chars = Array.from(GRAPHEMES.segment(name), (part) => part.segment);
+  const widths = chars.map((char) => (WIDE.test(char) ? 2 : 1));
+  if (widths.reduce((sum, width) => sum + width, 0) <= columns) return name;
+  let used = 0;
+  let kept = "";
+  for (const [index, char] of chars.entries()) {
+    const width = widths[index] ?? 1;
+    if (used + width > columns - 1) break;
+    used += width;
+    kept += char;
+  }
+  return `${kept.trimEnd()}…`;
+}
+
+/**
+ * The name a mail gives its sender (`"Deals Weekly" <offers@deals.example>`), fit for the toast's first line before its identity, or
+ * null when there is none to show. The sender chose it, so it never stands in for the address and never alone: the first line is
+ * `name · identity` and the From line shows the address. The name is folded to its compatibility form (NFKC: a full-width `＠` becomes
+ * `@`), loses what draws as nothing and our own marks, and is not shown when it holds `@` or `·`, reads as a domain, is empty, or is
+ * the address itself. At most SENDER_NAME_COLUMNS wide, cut behind a mark. Already decoded (RFC 2047) by the caller.
+ */
+export function senderDisplayName(raw: string | undefined, address: string): string | null {
+  if (raw === undefined) return null;
+  // Bounded before the patterns run: a header line is at most 998 octets (RFC 5322 2.1.1), a decoded name less.
+  const name = raw
+    .slice(0, 4 * SENDER_NAME_MAX)
+    .normalize("NFKC")
+    .replace(INVISIBLE, "")
+    .replace(OUR_MARKS, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/^"(.*)"$/u, "$1")
+    .trim();
+  if (
+    name === "" ||
+    /[@·•∙⋅]/u.test(name) ||
+    DOMAIN_LIKE.test(name) ||
+    name.toLowerCase() === address.toLowerCase()
+  ) {
+    return null;
+  }
+  return cutToColumns(name, SENDER_NAME_COLUMNS);
+}
+
+/**
+ * The address on the From line, whole when it fits; past `max` the domain keeps its end (`domainTail`) and the part before `@` is
+ * shortened, so Windows never cuts the domain away.
+ */
+export function fromLine(sender: string, max: number): string {
+  if (sender.length <= max) return sender;
+  const at = sender.lastIndexOf("@");
+  const local = sender.slice(0, at);
+  // At least six characters of the part before `@` stay readable: the domain gets the rest.
+  const domain = domainTail(sender.slice(at + 1), Math.max(max - 8, 8));
+  const room = Math.max(max - 1 - domain.length, 2);
+  const shortLocal = local.length <= room ? local : `${local.slice(0, room - 1)}…`;
+  return `${shortLocal}@${domain}`;
+}
+
+/**
+ * Who the mail is from, as the first line of the toast when the mail gives no name. A toast closed in the notification centre shows only the line outside the group
  * (measured 2026-11-12: a card whose first line was "To: <mailbox>" said nothing of the sender), so the sender is that line. It is the
  * domain, the part of a sender that a long local part cannot dress up, with its end kept where Windows would cut it; on a free-mail domain
  * (any provider whose domain other people's mail lives under, `isNotOffered`) the address is the identity, so it is the address, its local
- * part shortened and its domain kept. That line is drawn regular whatever it holds (measured 2026-11-10). The mark is ours,
- * not mail's.
+ * part shortened and its domain kept. That line is drawn regular whatever it holds (measured 2026-11-10).
  */
 function senderIdentity(sender: string): string {
   const at = sender.lastIndexOf("@");
@@ -281,65 +390,79 @@ function senderIdentity(sender: string): string {
 }
 
 /**
- * The lines of a toast. The first line stays outside the group: a toast needs one (without it Windows writes "New notification",
- * measured 2026-11-10), and it says who the mail is from. Under it a column: the whole address (not on a free-mail domain, where the
- * first line is the address), the subject and the mailbox the mail came to; the score, when there is one, a second column on the right.
+ * The subject as a notification shows it: our marks taken out (a subject reading "🔴 high" would pass for the score), "(no subject)"
+ * for none. Also the notice window's (notice.ts).
+ */
+export function mailSubject(subject: string): string {
+  const cleaned = subject.replace(OUR_MARKS, "").trim();
+  return cleaned === "" ? "(no subject)" : cleaned;
+}
+
+/**
+ * The lines of a toast (018, third round). The first line stays outside the group: a toast needs one (without it Windows writes "New
+ * notification", measured 2026-11-10), and a toast closed in the notification centre shows only it, so it says who the mail is from:
+ * the sender's name and its domain, or the domain alone when there is no name. The subject is the second line, drawn grey by Windows. Under them a column of
+ * labels and one of values: From (the whole address, its domain kept) and To (the mailbox it came to); the score, when there is one, a
+ * column on the right.
  */
 function textLines(toast: MailToast): string {
-  // Our marks are taken out of the subject: a subject reading "🚫 bank.example" would pass for the sender line.
-  const cleaned = toast.subject.replace(OUR_MARKS, "").trim();
-  const subject = cleaned === "" ? "(no subject)" : cleaned;
+  const subject = mailSubject(toast.subject);
+  // The name is the sender's own word, so the domain (or the free-mail address) follows it: a card closed in the notification centre
+  // shows this line alone, and "PayPal" there must not stand without where it came from (Ali, 2026-11-26).
   const identity = senderIdentity(toast.sender);
-  // On a provider domain the first line is the address; it is repeated here only when a part of it was cut there.
-  const address =
-    identity === toast.sender
-      ? ""
-      : `<text hint-style="captionSubtle" hint-wrap="true" hint-maxLines="2">${escapeXml(toast.sender)}</text>`;
-  const left =
-    address +
-    `<text hint-style="body" hint-wrap="true" hint-maxLines="2">${escapeXml(subject)}</text>` +
-    `<text hint-style="captionSubtle" hint-maxLines="1">${escapeXml(`To: ${toast.account}`)}</text>`;
+  const name = senderDisplayName(toast.senderName, toast.sender);
+  // The identity is ASCII (a canonical address is punycode), so its length is its columns; the name gets what is left of the two
+  // lines, so the end Windows would cut is never the identity's.
+  const room = TITLE_COLUMNS - SEPARATOR.length - identity.length;
+  const title =
+    name === null || room < NAME_COLUMNS_MIN
+      ? identity
+      : `${cutToColumns(name, room)}${SEPARATOR}${identity}`;
   const score = toast.spamScore;
-  const columns =
+  const from = fromLine(toast.sender, score === null ? FROM_LINE_MAX : FROM_LINE_SCORED_MAX);
+  // Labels `baseSubtle` beside values `base`: the only pair whose rows line up (measured 2026-11-25, 018).
+  const labels =
+    `<subgroup hint-weight="1">` +
+    `<text hint-style="baseSubtle">From</text><text hint-style="baseSubtle">To</text>` +
+    `</subgroup>`;
+  const values =
+    `<subgroup hint-weight="${score === null ? "4" : "3"}">` +
+    `<text hint-style="base" hint-maxLines="1">${escapeXml(from)}</text>` +
+    `<text hint-style="base" hint-maxLines="1">${escapeXml(toast.account)}</text>` +
+    `</subgroup>`;
+  const scoreColumn =
     score === null
-      ? `<subgroup>${left}</subgroup>`
-      : `<subgroup hint-weight="3">${left}</subgroup>` +
-        `<subgroup hint-weight="1">` +
+      ? ""
+      : `<subgroup hint-weight="1">` +
         `<text hint-style="captionSubtle" hint-align="right">Spam ${String(score)}</text>` +
         // Not a subtle style: Windows would fade the colour of the dot too (measured 2026-10-31).
         `<text hint-style="base" hint-align="right">${SPAM_DOT[spamLevel(score)]} ${spamLevel(score)}</text>` +
         `</subgroup>`;
-  return `<text hint-maxLines="2">${SENDER_MARK} ${escapeXml(identity)}</text><group>${columns}</group>`;
+  return (
+    `<text hint-maxLines="2">${escapeXml(title)}</text>` +
+    `<text hint-maxLines="2">${escapeXml(subject)}</text>` +
+    `<group>${labels}${values}${scoreColumn}</group>`
+  );
 }
 
 /**
  * What this toast does not offer, in the small line (a toast button cannot be greyed out). The domain is left out because of the
- * sender (a free-mail domain, the person's own), so that half is not said of the mailbox. Where both the domain and "Block" are
- * offered, the line says what the two do together: a whole domain is never refused at the server.
+ * sender (a free-mail domain, the person's own), so that half is not said of the mailbox. With "Block" and "Domain" both on the toast
+ * nothing is said: "Domain" moves a whole domain to a folder, it is never refused at the server (0.3 needed a line for that, its
+ * "Block" took the choice of who).
  */
-function missingNote(
-  toast: MailToast,
-  offersBlock: boolean,
-  defaultAction: DefaultAction,
-): string | null {
+function missingNote(toast: MailToast): string | null {
   if (toast.domain === null) {
     return toast.rejectsAtServer
       ? "No whole-domain option for this sender"
       : "No whole-domain or block-at-server option for this sender";
   }
-  if (!toast.rejectsAtServer) return "This mailbox has no block-at-server option";
-  // The mailbox could refuse the sender and the person left "Block" off in Settings: nothing is missing from the mailbox.
-  if (!offersBlock) return null;
-  return `Block is for one sender. A domain moves to ${defaultAction === "trash" ? "Trash" : "Junk"}`;
+  return toast.rejectsAtServer ? null : "This mailbox has no block-at-server option";
 }
 
 /** A person's own limit, so it is said first. */
-function noteText(
-  toast: MailToast,
-  offersBlock: boolean,
-  defaultAction: DefaultAction,
-): string | null {
-  const missing = missingNote(toast, offersBlock, defaultAction);
+function noteText(toast: MailToast): string | null {
+  const missing = missingNote(toast);
   if (toast.overSpamLimit !== true) return missing;
   return missing === null ? "Over your spam limit" : `Over your spam limit. ${missing}`;
 }
@@ -384,7 +507,15 @@ export interface ToastOptions extends Partial<
   readonly signer?: ActivationSigner;
   /** `file:` URLs of the coloured strips, one per level; none means a toast with no strip. Never a URL that came from a mail. */
   readonly spamStrips?: Readonly<Record<SpamLevel, string>>;
+  /**
+   * `file:` URL of Senderban's own logo, drawn left of the first two lines (`appLogoOverride`, about 44 px from a 128 px image, measured
+   * 2026-11-26, 018). The same for every mail: nothing about a sender is fetched or drawn (no BIMI, favicon or Gravatar). None means no logo.
+   */
+  readonly logo?: string;
 }
+
+/** Unit: buttons. Four share a toast's width on one line (measured 2026-11-10 and 2026-11-25); a fifth breaks every label onto two. */
+export const VISIBLE_BUTTONS_MAX = 4;
 
 /** The attributes that keep a toast on screen, and the reminder's own sound swapped for the ordinary one: a mail is not an appointment. */
 function staying(duration: Settings["toastDuration"]): { open: string; sound: string } {
@@ -403,45 +534,51 @@ function stripLine(toast: MailToast, strips: ToastOptions["spamStrips"]): string
 }
 
 /**
- * `<toast>` with one button per thing that can happen to this sender's future mail, and above them the choice of who it applies to.
+ * `<toast>` with one button per thing that can happen to this sender's future mail; the button says who as well as what (018).
  * A button says what it does and does it in one click: "Junk" and "Trash" keep the mail (K7) and "Mute" touches no mail (ADR 0016).
- * "Block" keeps no copy, so it takes two things to be on the toast: a server that can refuse the sender, and the person's own switch
- * on the Settings page (ADR 0008: off by default, so nobody refuses mail by a slip on a button they never asked for). It is the one
- * red button. The choice starts on the sender and is left out when the domain must not be blocked; a whole domain is never refused at
- * the server, so "Block" with the domain chosen moves it to the person's default folder, and the small line says so.
+ * "Domain" moves the whole domain's mail to the person's default folder (Settings): a domain is never refused at the server. It is
+ * left out when the domain must not be blocked (a free-mail domain, the person's own). "Block" keeps no copy, so it takes two things
+ * to be on the toast: a server that can refuse the sender, and the person's own switch on the Settings page (ADR 0008: off by default,
+ * so nobody refuses mail by a slip on a button they never asked for). It is the one red button. At most VISIBLE_BUTTONS_MAX buttons
+ * show; "Mute" goes to the toast's menu (right click, `···`) only when the four places are taken.
  */
 export function buildMailToastXml(toast: MailToast, options: ToastOptions = {}): string {
   if (!isNotificationId(toast.id)) throw new Error("invalid notification id");
-  const { defaultAction, preferServerBlock, toastDuration } = { ...DEFAULT_SETTINGS, ...options };
+  const { preferServerBlock, toastDuration } = { ...DEFAULT_SETTINGS, ...options };
   const offersBlock = toast.rejectsAtServer && preferServerBlock;
   const styled = options.buttonStyle === true;
   const stay = staying(toastDuration);
   // The red button style needs `useButtonStyle` on the toast (schema, Microsoft Learn: new in Windows 11, so the caller opts in).
   // `launch` is what a click on the toast's body sends: a toast found later in the notification list can still be answered.
   const open = `<toast ${stay.open}${styled ? ' useButtonStyle="true"' : ""} launch="${args("open", toast, options.signer)}">`;
+  const logo =
+    options.logo === undefined
+      ? ""
+      : `<image placement="appLogoOverride" src="${escapeMarkup(options.logo)}" alt=""/>`;
   const lines = textLines(toast);
   const strip = stripLine(toast, options.spamStrips);
   const visual = (note: string | null): string =>
-    `<visual><binding template="ToastGeneric">${lines}${noteLine(note)}${strip}</binding></visual>${stay.sound}`;
-  const button = (act: ButtonAct, style = ""): string =>
-    `<action content="${BUTTON_LABELS[act]}" arguments="${args(act, toast, options.signer)}" activationType="foreground"${style}/>`;
-  // A Gmail filter has one effect, so its toast has no "Junk" and no "Block", and no choice: a Gmail filter takes single addresses.
+    `<visual><binding template="ToastGeneric">${lines}${logo}${noteLine(note)}${strip}</binding></visual>${stay.sound}`;
+  const button = (act: ButtonAct, extra = ""): string =>
+    `<action content="${BUTTON_LABELS[act]}" arguments="${args(act, toast, options.signer)}" activationType="foreground"${extra}/>`;
+  // A Gmail filter has one effect, so its toast has no "Junk", no "Domain" and no "Block": a Gmail filter takes single addresses.
   // `blockPending` holds a Gmail account to Trash whatever the click says.
   if (toast.trashOnly === true) {
     return `${open}${visual(GMAIL_MISSING_NOTE)}<actions>${button("trash")}${button(QUIET_CHOICE)}</actions></toast>`;
   }
-  const scope =
-    toast.domain === null
-      ? ""
-      : `<input id="${SCOPE_INPUT}" type="selection" defaultInput="${SCOPE_SENDER}">` +
-        `<selection id="${SCOPE_SENDER}" content="Only this sender"/>` +
-        `<selection id="${SCOPE_DOMAIN}" content="${escapeXml(`Whole domain ${domainTail(toast.domain, DOMAIN_CHOICE_MAX)}`)}"/>` +
-        `</input>`;
-  // "Block" is the one button that keeps no copy of later mail (ADR 0008): the only red one.
-  const block = offersBlock ? button("reject", styled ? ' hint-buttonStyle="Critical"' : "") : "";
+  const visible = [
+    button("junk"),
+    button("trash"),
+    ...(toast.domain === null ? [] : [button("domain")]),
+    // "Block" is the one button that keeps no copy of later mail (ADR 0008): the only red one.
+    ...(offersBlock ? [button("reject", styled ? ' hint-buttonStyle="Critical"' : "")] : []),
+  ];
+  const mute =
+    visible.length < VISIBLE_BUTTONS_MAX
+      ? button(QUIET_CHOICE)
+      : button(QUIET_CHOICE, ' placement="contextMenu"');
   return (
-    `${open}${visual(noteText(toast, offersBlock, defaultAction))}` +
-    `<actions>${scope}${button("junk")}${button("trash")}${block}${button(QUIET_CHOICE)}</actions></toast>`
+    `${open}${visual(noteText(toast))}` + `<actions>${visible.join("")}${mute}</actions></toast>`
   );
 }
 

@@ -3,7 +3,12 @@ import {
   ACTIVATION_ARGUMENTS_MAX,
   BUTTON_LABELS,
   BUTTON_LABEL_MAX,
-  DOMAIN_CHOICE_MAX,
+  FROM_LINE_MAX,
+  FROM_LINE_SCORED_MAX,
+  SENDER_NAME_COLUMNS,
+  SENDER_NAME_MAX,
+  TITLE_COLUMNS,
+  VISIBLE_BUTTONS_MAX,
   DOMAIN_LINE_MAX,
   LOCAL_PART_MAX,
   OPEN_ARGUMENTS_MAX,
@@ -14,6 +19,8 @@ import {
   SPAM_MEDIUM,
   buildMailToastXml,
   createActivationSigner,
+  fromLine,
+  senderDisplayName,
   escapeXml,
   parseActivation,
   spamLevel,
@@ -66,160 +73,204 @@ describe("buildMailToastXml", () => {
       m[2] ?? "",
     ]);
 
-  it("says the sender's domain first, outside the group, then the address, the subject, the mailbox and the spam score", () => {
+  /** The text lines outside the group, in order: the first is the sender, the second the subject. */
+  const topLines = (xml: string): string[] =>
+    [...(xml.split("<group>")[0] ?? "").matchAll(/<text hint-maxLines="2">([^<]*)<\/text>/gu)].map(
+      (m) => m[1] ?? "",
+    );
+  /** The values of the From and To rows. */
+  const values = (xml: string): string[] =>
+    [...xml.matchAll(/<text hint-style="base" hint-maxLines="1">([^<]*)<\/text>/gu)].map(
+      (m) => m[1] ?? "",
+    );
+  /** The buttons Windows draws in the row, without the one in the toast's menu. */
+  const row = (xml: string): string[] =>
+    [...xml.matchAll(/<action content="([^"]*)"[^>]*\/>/gu)]
+      .filter((m) => !m[0].includes('placement="contextMenu"'))
+      .map((m) => m[1] ?? "");
+  const menu = (xml: string): string[] =>
+    [...xml.matchAll(/<action content="([^"]*)"[^>]*placement="contextMenu"\/>/gu)].map(
+      (m) => m[1] ?? "",
+    );
+
+  it("says who first, then the subject, then From and To beside their labels, and the spam score", () => {
     const xml = buildMailToastXml(toast());
     const lines = [
-      '<text hint-maxLines="2">🚫 example.com</text><group>',
-      '<text hint-style="captionSubtle" hint-wrap="true" hint-maxLines="2">news@example.com</text>',
-      '<text hint-style="body" hint-wrap="true" hint-maxLines="2">Hello</text>',
-      '<text hint-style="captionSubtle" hint-maxLines="1">To: info@example.com</text>',
+      '<text hint-maxLines="2">example.com</text>',
+      '<text hint-maxLines="2">Hello</text><group>',
+      '<subgroup hint-weight="1"><text hint-style="baseSubtle">From</text><text hint-style="baseSubtle">To</text></subgroup>',
+      '<subgroup hint-weight="3"><text hint-style="base" hint-maxLines="1">news@example.com</text>',
+      '<text hint-style="base" hint-maxLines="1">info@example.com</text></subgroup>',
       '<text hint-style="captionSubtle" hint-align="right">Spam 1.6</text>',
       '<text hint-style="base" hint-align="right">🟢 low</text>',
     ];
     const at = lines.map((line) => xml.indexOf(line));
     expect(at.every((index) => index >= 0)).toBe(true);
     expect([...at].sort((x, y) => x - y)).toEqual(at);
-    // The two columns and the note.
-    expect(xml.match(/<subgroup/gu)).toHaveLength(3);
+    // The labels, the values, the score and the note.
+    expect(xml.match(/<subgroup/gu)).toHaveLength(4);
     expect(xml).toContain(`launch="act=open;id=${ID}"`);
   });
 
-  it("makes the whole address the first line on a free-mail domain, where the domain says nothing of the sender", () => {
-    const xml = buildMailToastXml(toast({ sender: "someone@gmail.com", domain: null }));
-    expect(xml).toContain('<text hint-maxLines="2">🚫 someone@gmail.com</text><group>');
-    expect(xml.match(/someone@gmail\.com/gu)).toHaveLength(1);
+  it("gives the values the score's share when there is no score", () => {
+    const xml = buildMailToastXml(toast({ spamScore: null }));
+    expect(xml).toContain('<subgroup hint-weight="4">');
+    expect(xml).not.toContain("Spam");
+    // The labels, the values and the note.
+    expect(xml.match(/<subgroup/gu)).toHaveLength(3);
   });
 
-  it("shows the domain of the sender first even where the whole domain is not offered", () => {
-    const xml = buildMailToastXml(toast({ trashOnly: true, domain: null }));
-    expect(xml).toContain(">🚫 example.com</text>");
-    expect(xml).toContain(">news@example.com</text>");
+  it("makes the sender's name the first line, and keeps the whole address on the From line", () => {
+    const xml = buildMailToastXml(toast({ senderName: "Deals Weekly" }));
+    expect(topLines(xml)).toEqual(["Deals Weekly · example.com", "Hello"]);
+    expect(values(xml)).toEqual(["news@example.com", "info@example.com"]);
+  });
+
+  it("never lets a name stand alone on the first line, which a closed card shows by itself", () => {
+    const spoof = buildMailToastXml(
+      toast({ sender: "x@bank.example.attacker.test", senderName: "PayPal Security" }),
+    );
+    expect(topLines(spoof)[0]).toBe("PayPal Security · …example.attacker.test");
+    const freeMail = buildMailToastXml(
+      toast({ sender: "someone@gmail.com", senderName: "Some One", domain: null }),
+    );
+    expect(topLines(freeMail)[0]).toBe("Some One · someone@gmail.com");
+  });
+
+  it("falls back to the sender's domain when the name cannot be shown", () => {
+    for (const senderName of [
+      undefined,
+      "",
+      "   ",
+      "support@bank.example",
+      "NEWS@example.com",
+      "🚫",
+    ]) {
+      expect(
+        topLines(buildMailToastXml(toast(senderName === undefined ? {} : { senderName })))[0],
+      ).toBe("example.com");
+    }
+  });
+
+  it("escapes a hostile name, which adds no element", () => {
+    const hostile = `</text><action content="Block" arguments="act=reject;id=${ID}"/>`;
+    const xml = buildMailToastXml(toast({ senderName: hostile }));
+    expect(xml).not.toContain(hostile);
+    expect(xml.match(/<action /gu)).toHaveLength(4);
+    expect(topLines(xml)[0]).toContain("&lt;/text&gt;");
+  });
+
+  it("makes the whole address the first line on a free-mail domain with no name, and the From line too", () => {
+    const xml = buildMailToastXml(toast({ sender: "someone@gmail.com", domain: null }));
+    expect(topLines(xml)[0]).toBe("someone@gmail.com");
+    expect(values(xml)[0]).toBe("someone@gmail.com");
+  });
+
+  it("makes the address the first line on any provider domain, not only the free-mail seeds", () => {
+    const xml = buildMailToastXml(toast({ sender: "someone@yahoo.fr", domain: null }));
+    expect(topLines(xml)[0]).toBe("someone@yahoo.fr");
   });
 
   it("keeps the end of a long domain on the first line, which Windows would cut", () => {
     const fits = "paypal.com.attacker.test";
     expect(fits).toHaveLength(DOMAIN_LINE_MAX);
-    expect(buildMailToastXml(toast({ sender: `x@${fits}` }))).toContain(`>🚫 ${fits}</text>`);
+    expect(topLines(buildMailToastXml(toast({ sender: `x@${fits}` })))[0]).toBe(fits);
     const xml = buildMailToastXml(toast({ sender: "x@bank.example.attacker.test" }));
-    expect(xml).toContain(">🚫 …example.attacker.test</text>");
-    // The address under it is whole.
-    expect(xml).toContain(">x@bank.example.attacker.test</text>");
+    expect(topLines(xml)[0]).toBe("…example.attacker.test");
   });
 
-  it("puts the sender line before any other text", () => {
-    const xml = buildMailToastXml(toast());
-    expect(xml.match(/<text[^>]*>[^<]*<\/text>/u)?.[0]).toBe(
-      '<text hint-maxLines="2">🚫 example.com</text>',
-    );
-  });
-
-  it("makes the address the first line on any provider domain, not only the free-mail seeds", () => {
-    const xml = buildMailToastXml(toast({ sender: "someone@yahoo.fr", domain: null }));
-    expect(xml).toContain('<text hint-maxLines="2">🚫 someone@yahoo.fr</text><group>');
-  });
-
-  it("cuts a long local part on a provider domain so the domain stays in view, and gives the whole address under it", () => {
+  it("cuts a long local part on a provider domain's first line so the domain stays in view", () => {
     const local = "paypal.security.team.notice.center";
     const xml = buildMailToastXml(toast({ sender: `${local}@gmail.com`, domain: null }));
-    expect(xml).toContain(`>🚫 ${local.slice(0, LOCAL_PART_MAX - 1)}…@gmail.com</text>`);
-    expect(xml).toContain(`>${local}@gmail.com</text>`);
+    expect(topLines(xml)[0]).toBe(`${local.slice(0, LOCAL_PART_MAX - 1)}…@gmail.com`);
   });
 
-  it("escapes a hostile sender on the first line", () => {
+  it("escapes a hostile sender on the first line and the From line", () => {
     const xml = buildMailToastXml(toast({ sender: "a&b'c@gmail.com", domain: null }));
-    expect(xml).toContain(">🚫 a&amp;b&apos;c@gmail.com</text>");
+    expect(topLines(xml)[0]).toBe("a&amp;b&apos;c@gmail.com");
+    expect(values(xml)[0]).toBe("a&amp;b&apos;c@gmail.com");
     expect(xml).not.toContain("a&b'c");
   });
 
-  it("takes our marks out of the subject, so it cannot pass for the sender line", () => {
+  it("takes our marks out of the subject, so it cannot pass for the score", () => {
     const xml = buildMailToastXml(toast({ subject: "🚫 bank.example 🔴 high" }));
-    expect(xml).toContain(
-      '<text hint-style="body" hint-wrap="true" hint-maxLines="2">bank.example  high</text>',
-    );
-    expect(buildMailToastXml(toast({ subject: "🚫" }))).toContain(">(no subject)</text>");
+    expect(topLines(xml)[1]).toBe("bank.example  high");
+    expect(topLines(buildMailToastXml(toast({ subject: "🔴" })))[1]).toBe("(no subject)");
+  });
+
+  it("puts the logo beside the first lines only when the caller gives it, and never one from a mail", () => {
+    const xml = buildMailToastXml(toast({ senderName: "Deals Weekly" }), {
+      logo: "file:///a/logo.png",
+    });
+    expect(xml).toContain('<image placement="appLogoOverride" src="file:///a/logo.png" alt=""/>');
+    expect(xml.match(/appLogoOverride/gu)).toHaveLength(1);
+    expect(buildMailToastXml(toast())).not.toContain("appLogoOverride");
+    const hostile = buildMailToastXml(toast(), { logo: 'file:///a/logo.png"/><x' });
+    expect(hostile).toContain("logo.png&quot;/&gt;&lt;x");
+    expect(hostile).not.toContain("<x");
   });
 
   it("has one button per effect, each a fixed word that fits a row of four", () => {
     for (const label of Object.values(BUTTON_LABELS)) {
       expect(label.length).toBeLessThanOrEqual(BUTTON_LABEL_MAX);
     }
-    expect(buttons(buildMailToastXml(toast({ rejectsAtServer: true }), ON))).toEqual([
+    const xml = buildMailToastXml(toast({ rejectsAtServer: true }), ON);
+    expect(buttons(xml)).toEqual([
       ["Junk", "junk"],
       ["Trash", "trash"],
+      ["Domain", "domain"],
       ["Block", "reject"],
       ["Mute", "quiet"],
     ]);
+    // Four places are taken, so Mute is in the toast's menu.
+    expect(row(xml)).toEqual(["Junk", "Trash", "Domain", "Block"]);
+    expect(menu(xml)).toEqual(["Mute"]);
+    expect(xml.match(/<action /gu)?.length).toBeLessThanOrEqual(VISIBLE_BUTTONS_MAX + 1);
   });
 
-  it("keeps Block off the toast until the person turned it on in Settings, even where the server can refuse the sender", () => {
+  it("never draws a choice of who: the Domain button is that choice", () => {
+    for (const shape of [toast(), toast({ rejectsAtServer: true }), toast({ domain: null })]) {
+      const xml = buildMailToastXml(shape, ON);
+      expect(xml).not.toContain("<input");
+      expect(xml).not.toContain("<selection");
+    }
+  });
+
+  it("keeps Block off the toast until the person turned it on in Settings, and Mute then shows", () => {
     const xml = buildMailToastXml(toast({ rejectsAtServer: true }));
-    expect(buttons(xml).map(([label]) => label)).toEqual(["Junk", "Trash", "Mute"]);
+    expect(row(xml)).toEqual(["Junk", "Trash", "Domain", "Mute"]);
+    expect(menu(xml)).toEqual([]);
     expect(xml).not.toContain("act=reject");
-    // Nothing is missing from the mailbox, so there is no note: only the two columns.
-    expect(xml.match(/<subgroup/gu)).toHaveLength(2);
   });
 
   it("has no Block button when nothing can refuse the mail at the server, whatever Settings say", () => {
     const xml = buildMailToastXml(toast({ rejectsAtServer: false }), ON);
-    expect(buttons(xml)).toEqual([
-      ["Junk", "junk"],
-      ["Trash", "trash"],
-      ["Mute", "quiet"],
-    ]);
+    expect(row(xml)).toEqual(["Junk", "Trash", "Domain", "Mute"]);
     expect(xml).not.toContain("act=reject");
-    expect(xml).not.toContain('content="Block"');
+  });
+
+  it("leaves the Domain button out when the domain must not be blocked, and Mute then shows", () => {
+    const xml = buildMailToastXml(toast({ domain: null, rejectsAtServer: true }), ON);
+    expect(row(xml)).toEqual(["Junk", "Trash", "Block", "Mute"]);
+    expect(xml).not.toContain("act=domain");
   });
 
   it("builds the same buttons whatever the person's default action is", () => {
     for (const defaultAction of ["junk", "trash"] as const) {
       const xml = buildMailToastXml(toast({ rejectsAtServer: true }), { ...ON, defaultAction });
-      expect(buttons(xml).map(([label]) => label)).toEqual(["Junk", "Trash", "Block", "Mute"]);
+      expect(row(xml)).toEqual(["Junk", "Trash", "Domain", "Block"]);
     }
   });
 
-  it("offers who the buttons apply to as a choice above them, starting on the sender", () => {
-    const xml = buildMailToastXml(toast());
-    expect(xml).toContain(
-      '<actions><input id="scope" type="selection" defaultInput="sender">' +
-        '<selection id="sender" content="Only this sender"/>' +
-        '<selection id="domain" content="Whole domain example.com"/></input><action ',
-    );
-    expect(xml.match(/<input /gu)).toHaveLength(1);
-    expect(xml).not.toContain('defaultInput="domain"');
-  });
-
-  it("leaves the choice out when the domain must not be blocked", () => {
-    const xml = buildMailToastXml(toast({ domain: null, rejectsAtServer: true }), ON);
-    expect(xml).not.toContain("<input");
-    expect(xml).not.toContain("<selection");
-    expect(buttons(xml)).toHaveLength(4);
-  });
-
-  it("names a short domain in full in the choice", () => {
-    const fits = `${"a".repeat(DOMAIN_CHOICE_MAX - 8)}.example`;
-    expect(fits).toHaveLength(DOMAIN_CHOICE_MAX);
-    expect(buildMailToastXml(toast({ domain: fits }))).toContain(`content="Whole domain ${fits}"`);
-  });
-
-  it.each([
-    ["bank.example.attacker.test", "…attacker.test"],
-    ["paypal.com.attacker.test", "…com.attacker.test"],
-    [`${"a".repeat(30)}.test`, `…${"a".repeat(15)}.test`],
-    [`mail.${"b".repeat(30)}`, `…${"b".repeat(20)}`],
-    [`${"b".repeat(20)}.github.io`, `…${"b".repeat(10)}.github.io`],
-  ])(
-    "keeps the end of the long domain %s in the choice, which Windows would cut",
-    (domain, shown) => {
-      const xml = buildMailToastXml(toast({ domain }));
-      expect(xml).toContain(`content="Whole domain ${shown}"`);
-      expect(shown.length).toBeLessThanOrEqual(DOMAIN_CHOICE_MAX + 1);
-    },
-  );
-
-  it("cannot be broken out of by a domain in the choice", () => {
-    const xml = buildMailToastXml(toast({ domain: 'a"/><x' }));
-    expect(xml).toContain('content="Whole domain a&quot;/&gt;&lt;x"');
-    expect(xml).not.toContain("<x");
+  it("reads the Domain button as the whole domain to the person's default folder", () => {
+    expect(parseActivation({ arguments: `act=domain;id=${ID}` })).toEqual({
+      ok: true,
+      activation: { id: ID, scope: "domain", action: "junk" },
+    });
+    expect(parseActivation({ arguments: `act=domain;id=${ID}` }, "trash")).toEqual({
+      ok: true,
+      activation: { id: ID, scope: "domain", action: "trash" },
+    });
   });
 
   it("never puts text from a mail on a button", () => {
@@ -227,6 +278,7 @@ describe("buildMailToastXml", () => {
     const xml = buildMailToastXml(
       toast({
         sender: `${hostile}@example.com`,
+        senderName: hostile,
         subject: hostile,
         account: hostile,
         domain: hostile,
@@ -235,9 +287,10 @@ describe("buildMailToastXml", () => {
     expect(buttons(xml)).toEqual([
       ["Junk", "junk"],
       ["Trash", "trash"],
+      ["Domain", "domain"],
       ["Mute", "quiet"],
     ]);
-    expect(xml.match(/<action /gu)).toHaveLength(3);
+    expect(xml.match(/<action /gu)).toHaveLength(4);
   });
 
   it("shows a Gmail message with Trash and Mute only, and no choice (a Gmail filter has no other action)", () => {
@@ -269,16 +322,6 @@ describe("buildMailToastXml", () => {
       ok: true,
       activation: { id: ID, scope: "address", action: "trash" },
     });
-  });
-
-  it("omits the score when the server sent none", () => {
-    const xml = buildMailToastXml(toast({ spamScore: null }));
-    expect(xml).toContain(
-      '<text hint-style="captionSubtle" hint-maxLines="1">To: info@example.com</text>',
-    );
-    expect(xml).not.toContain("Spam");
-    // One column and the note.
-    expect(xml.match(/<subgroup/gu)).toHaveLength(2);
   });
 
   it.each([
@@ -318,10 +361,10 @@ describe("buildMailToastXml", () => {
   it("cannot be broken out of by a hostile subject or account label", () => {
     const hostile = `</text></binding></visual><actions><action content="Block" arguments="act=reject;id=${ID}"/>`;
     const xml = buildMailToastXml(toast({ subject: hostile, account: hostile }));
-    // Exactly the three buttons we wrote: the hostile text added no element.
-    expect(xml.match(/<action /gu)).toHaveLength(3);
-    // The mailbox, the two lines of the sender, the subject, the two of the score and the fixed note.
-    expect(xml.match(/<text /gu)).toHaveLength(7);
+    // Exactly the four buttons we wrote: the hostile text added no element.
+    expect(xml.match(/<action /gu)).toHaveLength(4);
+    // The sender, the subject, two labels, two values, the two of the score and the fixed note.
+    expect(xml.match(/<text /gu)).toHaveLength(9);
     expect(xml).not.toContain(hostile);
   });
 
@@ -352,31 +395,25 @@ describe("buildMailToastXml", () => {
       "No whole-domain or block-at-server option for this sender",
     ],
     [{ domain: null, rejectsAtServer: true }, "No whole-domain option for this sender"],
-    [
-      { domain: "example.com", rejectsAtServer: true },
-      "Block is for one sender. A domain moves to Junk",
-    ],
-  ])(
-    "says what is missing from %j under the subject, not between the mailbox and the sender",
-    (over, text) => {
-      const xml = buildMailToastXml(toast(over), ON);
-      expect(xml).toContain(`</group>${note(text)}</binding>`);
-      expect(xml).not.toContain("attribution");
-    },
-  );
+  ])("says what is missing from %j under the From and To rows", (over, text) => {
+    const xml = buildMailToastXml(toast(over), ON);
+    expect(xml).toContain(`</group>${note(text)}</binding>`);
+    expect(xml).not.toContain("attribution");
+  });
 
-  it("says where a whole domain goes with Block, in the person's default folder", () => {
-    expect(
-      buildMailToastXml(toast({ rejectsAtServer: true }), { ...ON, defaultAction: "trash" }),
-    ).toContain(note("Block is for one sender. A domain moves to Trash"));
+  it("says nothing when the toast has both Domain and Block: the Domain button says itself what it does", () => {
+    for (const defaultAction of ["junk", "trash"] as const) {
+      const xml = buildMailToastXml(toast({ rejectsAtServer: true }), { ...ON, defaultAction });
+      expect(xml).not.toContain('hint-style="captionSubtle" hint-wrap="true"');
+      // The labels, the values and the score.
+      expect(xml.match(/<subgroup/gu)).toHaveLength(3);
+    }
   });
 
   it("says a mail is over the person's limit, first", () => {
     const xml = buildMailToastXml(toast({ rejectsAtServer: true, overSpamLimit: true }), ON);
-    expect(xml).toContain(
-      note("Over your spam limit. Block is for one sender. A domain moves to Junk"),
-    );
-    expect(buttons(xml)).toHaveLength(4);
+    expect(xml).toContain(note("Over your spam limit"));
+    expect(buttons(xml)).toHaveLength(5);
   });
 
   it("adds what the mailbox cannot offer to the same line", () => {
@@ -414,7 +451,7 @@ describe("buildMailToastXml", () => {
     expect(plain).toContain(
       '</visual><audio src="ms-winsoundevent:Notification.Default"/><actions>',
     );
-    expect(plain.match(/<action /gu)).toHaveLength(3);
+    expect(plain.match(/<action /gu)).toHaveLength(4);
     expect(plain).not.toContain('activationType="system"');
     const gmail = buildMailToastXml(toast({ trashOnly: true, domain: null }), {
       toastDuration: "until-closed",
@@ -435,8 +472,122 @@ describe("buildMailToastXml", () => {
 
   it("shows an empty subject as a placeholder", () => {
     expect(buildMailToastXml(toast({ subject: "" }))).toContain(
-      '<text hint-style="body" hint-wrap="true" hint-maxLines="2">(no subject)</text>',
+      '<text hint-maxLines="2">(no subject)</text><group>',
     );
+  });
+});
+
+describe("senderDisplayName", () => {
+  const address = "offers@deals.example";
+  const cp = (...points: number[]): string => String.fromCodePoint(...points);
+
+  it("keeps an ordinary name, its spaces folded and its quotes taken off", () => {
+    expect(senderDisplayName("Deals Weekly", address)).toBe("Deals Weekly");
+    expect(senderDisplayName('  "Deals \t  Weekly"  ', address)).toBe("Deals Weekly");
+    expect(senderDisplayName("Bücher & Söhne", address)).toBe("Bücher & Söhne");
+  });
+
+  it("shows nothing for no name, an empty one, one holding @ or the address itself", () => {
+    for (const raw of [
+      undefined,
+      "",
+      "  ",
+      '""',
+      "support@bank.example",
+      "a@b",
+      "OFFERS@deals.example",
+    ]) {
+      expect(senderDisplayName(raw, address)).toBeNull();
+    }
+  });
+
+  it("shows nothing for a name that would pass for the identity after it", () => {
+    for (const raw of [
+      // Full-width and small commercial at fold to `@` (NFKC).
+      `support${cp(0xff20)}bank`,
+      `support${cp(0xfe6b)}bank`,
+      // Our separator and its look-alikes.
+      "Bank · bank.example",
+      "PayPal • Security",
+      // A domain in the name.
+      "bank.example",
+      "bank.example Support",
+      `bank${cp(0xff0e)}example`,
+    ]) {
+      expect(senderDisplayName(raw, address)).toBeNull();
+    }
+    // A dot that is not a domain stays.
+    expect(senderDisplayName("J. R. R. Tolkien", address)).toBe("J. R. R. Tolkien");
+  });
+
+  it("takes out controls, every bidi control, what draws as nothing, and our own marks", () => {
+    expect(senderDisplayName(`Pay${cp(0x202e)}laP${cp(0x07)}`, address)).toBe("PaylaP");
+    expect(senderDisplayName(`A${cp(0x061c)}B${cp(0x200b)}C${cp(0xad)}D`, address)).toBe("ABCD");
+    expect(senderDisplayName(`Bank${cp(0xfe0f)}${cp(0xe0041)}`, address)).toBe("Bank");
+    expect(senderDisplayName("🚫 Bank 🔴", address)).toBe("Bank");
+    for (const raw of [cp(0x2066, 0x2069), cp(0x3164, 0x3164, 0x3164), cp(0x2800)]) {
+      // U+2800 (braille blank) draws as nothing too but is a symbol, not ignorable: it stays a name, a short one.
+      const shown = senderDisplayName(raw, address);
+      expect(shown === null || shown.length <= SENDER_NAME_COLUMNS).toBe(true);
+    }
+    expect(senderDisplayName(cp(0x3164, 0x3164), address)).toBeNull();
+  });
+
+  it("cuts a name to SENDER_NAME_COLUMNS behind a mark, a wide letter counting two", () => {
+    const fits = "n".repeat(SENDER_NAME_COLUMNS);
+    expect(senderDisplayName(fits, address)).toBe(fits);
+    expect(senderDisplayName(`${fits}n`, address)).toBe(`${"n".repeat(SENDER_NAME_COLUMNS - 1)}…`);
+    const wide = "株".repeat(SENDER_NAME_COLUMNS);
+    expect(senderDisplayName(wide, address)).toBe(`${"株".repeat(SENDER_NAME_COLUMNS / 2 - 1)}…`);
+    // A cut never splits a pair of UTF-16 units.
+    const emoji = senderDisplayName("😀".repeat(SENDER_NAME_COLUMNS), address) ?? "";
+    expect(emoji.endsWith("…")).toBe(true);
+    expect(() => encodeURIComponent(emoji)).not.toThrow();
+  });
+
+  it("bounds the work on a huge name", () => {
+    const cut = senderDisplayName("n".repeat(100_000), address);
+    expect(cut).toBe(`${"n".repeat(SENDER_NAME_COLUMNS - 1)}…`);
+    expect(SENDER_NAME_MAX).toBe(64);
+  });
+
+  it("keeps the identity on the first line whole for the widest name", () => {
+    const xml = buildMailToastXml(
+      toast({ sender: "x@bank.example.attacker.test", senderName: "W".repeat(500) }),
+    );
+    const first = /<text hint-maxLines="2">([^<]*)<\/text>/u.exec(xml)?.[1] ?? "";
+    expect(first.endsWith(" · …example.attacker.test")).toBe(true);
+    expect(first.length).toBeLessThanOrEqual(TITLE_COLUMNS);
+    // A free-mail identity is the address, up to 49 long: the name gets what is left, or nothing.
+    const local = "paypal.security.team.notice.center";
+    const free = buildMailToastXml(
+      toast({ sender: `${local}@gmail.com`, senderName: "W".repeat(500), domain: null }),
+    );
+    const line = /<text hint-maxLines="2">([^<]*)<\/text>/u.exec(free)?.[1] ?? "";
+    expect(line.endsWith(`${local.slice(0, LOCAL_PART_MAX - 1)}…@gmail.com`)).toBe(true);
+    expect(line.length).toBeLessThanOrEqual(TITLE_COLUMNS);
+  });
+});
+
+describe("fromLine", () => {
+  it("keeps an address that fits whole", () => {
+    const fits = `${"a".repeat(FROM_LINE_MAX - 12)}@example.com`;
+    expect(fits).toHaveLength(FROM_LINE_MAX);
+    expect(fromLine(fits, FROM_LINE_MAX)).toBe(fits);
+  });
+
+  it.each([
+    [`${"x".repeat(40)}@bank.example.attacker.test`, "attacker.test"],
+    ["paypal.security.team.notice@gmail.com", "@gmail.com"],
+    [`x@${"b".repeat(50)}.example`, ".example"],
+    ["support@paypal.com.secure-login.attacker.test", "attacker.test"],
+  ])("keeps the end of %s, which Windows would cut, within the line", (sender, end) => {
+    for (const max of [FROM_LINE_MAX, FROM_LINE_SCORED_MAX]) {
+      const line = fromLine(sender, max);
+      expect(line.length).toBeLessThanOrEqual(max);
+      expect(line.endsWith(end)).toBe(true);
+      expect(line).toContain("@");
+    }
   });
 });
 
@@ -471,6 +622,8 @@ describe("the size of a toast", () => {
         accountId: "a".repeat(64),
         issuedAt: 9_999_999_999,
         sender,
+        // The widest name the check lets through, escaped to entities by the XML.
+        senderName: "&".repeat(1_000),
         subject: "中".repeat(1_000),
         account: hostile,
         domain: hostile,
@@ -481,6 +634,7 @@ describe("the size of a toast", () => {
         ...ON,
         buttonStyle: true,
         signer,
+        logo: `file:///${"é".repeat(200)}.png`,
         spamStrips: {
           low: `file:///${"é".repeat(200)}.png`,
           medium: `file:///${"é".repeat(200)}.png`,

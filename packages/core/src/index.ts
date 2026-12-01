@@ -40,6 +40,7 @@ export * from "./notify/block-action.js";
 export * from "./notify/unblock.js";
 export * from "./gate.js";
 export * from "./notify/toast.js";
+export * from "./notify/notice.js";
 export * from "./notify/quiet.js";
 export * from "./google/oauth.js";
 export * from "./google/profile.js";

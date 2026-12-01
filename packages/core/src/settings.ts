@@ -15,6 +15,14 @@ export type DefaultAction = (typeof DEFAULT_ACTIONS)[number];
 export const TOAST_DURATIONS = ["short", "long", "until-closed"] as const;
 export type ToastDuration = (typeof TOAST_DURATIONS)[number];
 
+/**
+ * How a new mail is shown (ADR 0021): our own card window, or a Windows notification, which keeps Do Not Disturb, Narrator and the
+ * notification centre for every mail. The window falls back to the Windows notification by itself during a full-screen app, a
+ * presentation or a locked session.
+ */
+export const NOTIFICATION_STYLES = ["window", "windows"] as const;
+export type NotificationStyle = (typeof NOTIFICATION_STYLES)[number];
+
 export const SettingsSchema = z.strictObject({
   defaultAction: z.enum(DEFAULT_ACTIONS),
   /** Starts the choice on "Block at server" where the mailbox offers it. */
@@ -22,6 +30,7 @@ export const SettingsSchema = z.strictObject({
   /** Shows the notification that says a block worked; a warning or a failure always shows. */
   confirmBlocks: z.boolean(),
   toastDuration: z.enum(TOAST_DURATIONS),
+  notificationStyle: z.enum(NOTIFICATION_STYLES),
   /** Asks GitHub once a day whether a newer version is out (update.ts). Required here: a save from the page names it. */
   checkUpdates: z.boolean(),
 });
@@ -36,13 +45,18 @@ export const DEFAULT_SETTINGS: Settings = {
   preferServerBlock: false,
   confirmBlocks: false,
   toastDuration: "long",
+  notificationStyle: "window",
   checkUpdates: true,
 };
 
 export const SettingsFileSchema = z.strictObject({
   version: z.literal(1),
-  // A file written before 0.3 has no `checkUpdates`: on. Only the file gets this default, never the IPC save (SettingsSchema).
-  settings: SettingsSchema.extend({ checkUpdates: z.boolean().default(true) }),
+  // A file written before 0.3 has no `checkUpdates`: on; before 0.4 no `notificationStyle`: the window. Only the file gets these
+  // defaults, never the IPC save (SettingsSchema).
+  settings: SettingsSchema.extend({
+    checkUpdates: z.boolean().default(true),
+    notificationStyle: z.enum(NOTIFICATION_STYLES).default("window"),
+  }),
 });
 
 /** When a crash last started Senderban again (desktop `crash-guard.ts`), kept beside the settings. */

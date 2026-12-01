@@ -22,6 +22,8 @@ import {
   skippedAfterDone,
   gmailMissNote,
   gmailSkippedNote,
+  GMAIL_SINGLE_ONLY,
+  withReachNotes,
 } from "../src/gmail-lanes.js";
 import type { GmailLane, GmailSkipped } from "../src/gmail-lanes.js";
 
@@ -299,9 +301,46 @@ describe("gmailMissNote", () => {
     expect(gmailMissNote([e("a@spam.example", "exactAddress", "trash")], "a@spam.example")).toBe(
       "",
     );
-    expect(gmailMissNote([e("spam.example", "subdomains", "trash")], "spam.example")).toContain(
-      "single addresses only",
+    expect(gmailMissNote([e("spam.example", "subdomains", "trash")], "spam.example")).toBe(
+      GMAIL_SINGLE_ONLY,
     );
+  });
+});
+
+describe("withReachNotes", () => {
+  const ok = {
+    tone: "ok",
+    text: "✓ spam.example: rule verified on Work. Future mail goes to Trash.",
+  } as const;
+  it("keeps a working domain block quiet over Gmail's domain miss while Confirm each block is off", () => {
+    expect(withReachNotes(ok, "", GMAIL_SINGLE_ONLY, false)).toEqual(ok);
+  });
+  it("leads with the Gmail miss as a warning while Confirm each block is on", () => {
+    expect(withReachNotes(ok, "", GMAIL_SINGLE_ONLY, true)).toEqual({
+      tone: "warn",
+      text: "Not blocked on Gmail: a Gmail filter takes single addresses only. spam.example: rule verified on Work. Future mail goes to Trash.",
+    });
+  });
+  it("is a warning whatever the setting when another place was missed, and names the Gmail miss too", () => {
+    for (const confirm of [false, true]) {
+      expect(withReachNotes(ok, " Not blocked on Outlook: x.", GMAIL_SINGLE_ONLY, confirm)).toEqual(
+        {
+          tone: "warn",
+          text: `${ok.text}${GMAIL_SINGLE_ONLY} Not blocked on Outlook: x.`,
+        },
+      );
+    }
+  });
+  it("keeps a warning or a failure as it is, with the Gmail miss added", () => {
+    const warn = { tone: "warn", text: "spam.example: rule written, not confirmed (x)." } as const;
+    expect(withReachNotes(warn, "", GMAIL_SINGLE_ONLY, false)).toEqual({
+      tone: "warn",
+      text: warn.text + GMAIL_SINGLE_ONLY,
+    });
+  });
+  it("leaves a result with no miss alone", () => {
+    expect(withReachNotes(ok, "", "", false)).toEqual(ok);
+    expect(withReachNotes(ok, "", "", true)).toEqual(ok);
   });
 });
 

@@ -42,9 +42,10 @@ interface FakeNotification {
   options: { readonly toastXml?: string; readonly body?: string };
 }
 
-const { Toasts, spamStripUrls } = await import("../src/toasts.js");
+const { Toasts, spamStripUrls, toastLogoUrl } = await import("../src/toasts.js");
 
 const STRIPS = spamStripUrls(join("C:", sep, "Senderban", "assets"));
+const LOGO = toastLogoUrl(join("C:", sep, "Senderban", "assets"));
 
 const uuid = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const toast = (n: number) => ({
@@ -86,6 +87,7 @@ describe("the person's settings", () => {
       toasts: new Toasts({
         settings: () => settings,
         spamStrips: STRIPS,
+        logo: LOGO,
         signer: () => Promise.resolve(null),
         choose,
         quiet,
@@ -251,7 +253,9 @@ describe("the person's settings", () => {
     };
     toasts.show({ ...toast(1), domain: "example.com", rejectsAtServer: true });
     expect(created[0]?.options.toastXml).toContain('<toast duration="short"');
-    expect(created[0]?.options.toastXml).toContain("A domain moves to Trash");
+    expect(created[0]?.options.toastXml).toContain(
+      `<image placement="appLogoOverride" src="${LOGO}" alt=""/>`,
+    );
     expect(created[0]?.options.toastXml).toContain('<action content="Block"');
   });
 
@@ -301,11 +305,23 @@ describe("spamStripUrls", () => {
   });
 });
 
+describe("toastLogoUrl", () => {
+  it("points at the one logo file, outside app.asar in an installed build", () => {
+    expect(toastLogoUrl(join("C:", sep, "my folder", "assets"))).toMatch(
+      /^file:\/\/.*my%20folder\/assets\/toast\/logo\.png$/u,
+    );
+    expect(toastLogoUrl(join("C:", sep, "Senderban", "resources", "app.asar", "assets"))).toContain(
+      "/resources/app.asar.unpacked/assets/toast/logo.png",
+    );
+  });
+});
+
 describe("Toasts tracking", () => {
   it("keeps at most 50 live toasts, dropping the oldest", () => {
     const toasts = new Toasts({
       settings: () => DEFAULT_SETTINGS,
       spamStrips: STRIPS,
+      logo: LOGO,
       signer: () => Promise.resolve(null),
       choose: () => Promise.resolve({ tone: "ok", text: "" }),
       quiet: () => Promise.resolve({ tone: "ok", text: "" }),
@@ -346,6 +362,7 @@ describe("a click that outlives the app, through the toast", () => {
     const toasts = new Toasts({
       settings: () => DEFAULT_SETTINGS,
       spamStrips: STRIPS,
+      logo: LOGO,
       signer: () => Promise.resolve(signer),
       choose,
       quiet: () => Promise.resolve({ tone: "ok", text: "" }),

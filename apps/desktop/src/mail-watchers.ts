@@ -79,7 +79,7 @@ export interface MailPollEvent {
 export interface MailWatcherHooks<Gap extends string> {
   readonly onMessage: (
     id: string,
-    message: { readonly from: string | null; readonly subject: string },
+    message: { readonly from: string | null; readonly subject: string; readonly fromName?: string },
   ) => void;
   readonly onOverflow: (id: string, skipped: number) => void;
   readonly onGap: (id: string, gap: Gap) => void;
@@ -229,6 +229,8 @@ export function createMailWatchers<Lane, Gap extends string>(
             accountId: laneId,
             issuedAt: Math.floor(now() / 1000),
             sender: message.from,
+            // The sender's own word: shown on the toast after `senderDisplayName`, never logged.
+            ...(message.fromName === undefined ? {} : { senderName: message.fromName }),
             subject: message.subject,
             account: label(),
             ...provider.toast(message.from),

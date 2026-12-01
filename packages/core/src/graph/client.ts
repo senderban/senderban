@@ -4,7 +4,7 @@ import { parseAddress } from "../address.js";
 import { createBearerCaller } from "../oauth/bearer.js";
 import type { BearerCall, BearerRequest } from "../oauth/bearer.js";
 import { OVERSIZE } from "../oauth/http.js";
-import { RECENT_MAX, sanitizeSubject } from "../watcher/watcher.js";
+import { RECENT_MAX, keptFromName, sanitizeSubject } from "../watcher/watcher.js";
 
 /** Microsoft Graph v1.0, `mailFolder` and `messageRule` (read 2026-10-31, https://learn.microsoft.com/en-us/graph/api/resources/messagerule). Fixed host. */
 export const GRAPH_RULES_URL = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messageRules";
@@ -148,6 +148,8 @@ export interface GraphMail {
   readonly subject: string;
   /** When Microsoft received it. Epoch milliseconds. */
   readonly receivedMs: number;
+  /** As `IncomingMessage.fromName`: the sender's display name, bounded; absent when none. Display only. */
+  readonly fromName?: string;
 }
 
 export interface GraphDeltaPage {
@@ -391,6 +393,8 @@ function readDeltaEntry(entry: unknown): GraphMail | "skip" | "unreadable" {
     from: address.ok ? address.value.address : null,
     subject: sanitizeSubject(subject ?? ""),
     receivedMs,
+    // Graph hands the display name decoded (`emailAddress.name`); bounded here, checked again before a toast shows it.
+    ...(address.ok ? keptFromName(from?.emailAddress.name) : {}),
   };
 }
 

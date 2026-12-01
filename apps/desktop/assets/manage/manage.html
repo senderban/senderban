@@ -53,7 +53,7 @@
               <path d="M4.5 11.25V7a3.5 3.5 0 0 1 5.6-2.8M11.5 7.5v3.75l1 1.25h-9" />
               <path d="M6.75 13.75h2.5M2.5 2.5l11 11" />
             </svg>
-            <span>Don't ask again</span>
+            <span>Muted senders</span>
             <span id="nav-quiet-count" class="count"></span>
           </button>
           <button type="button" id="nav-settings" class="nav">
@@ -234,6 +234,12 @@
             <p id="behind" class="status" data-tone="warn" role="status" hidden></p>
             <ul id="list" class="list" aria-label="Blocked senders"></ul>
             <p id="empty" class="muted" hidden></p>
+            <p id="muted-hint" class="meta" hidden>
+              <span id="muted-hint-text"></span>
+              <button type="button" id="muted-hint-show" class="small">
+                Show in Muted senders
+              </button>
+            </p>
             <p id="list-cap" class="meta" data-tone="warn" hidden></p>
             <p id="status" class="status" role="status" hidden></p>
           </div>
@@ -362,10 +368,25 @@
             </div>
             <div class="setting">
               <div class="setting-text">
+                <span id="style-label">Show new mail as</span>
+                <span class="meta">
+                  The Senderban window lets you choose Only this sender or Whole domain. A Windows
+                  notification follows Do not disturb and stays in Notification Center. Senderban
+                  uses the Windows notification by itself while a full-screen app or a presentation
+                  runs.
+                </span>
+              </div>
+              <div id="setting-style" class="choices" role="group" aria-labelledby="style-label">
+                <button type="button" data-value="window">Senderban window</button>
+                <button type="button" data-value="windows">Windows notification</button>
+              </div>
+            </div>
+            <div class="setting">
+              <div class="setting-text">
                 <span id="duration-label">Keep new-mail notifications on screen</span>
                 <span class="meta">
-                  When Short or Long ends they wait in Windows Notification Center, where you can
-                  still block.
+                  Short is about 8 seconds, Long about 25. Missed mail is on Recent mail; a Windows
+                  notification also waits in Notification Center.
                 </span>
               </div>
               <div
@@ -550,7 +571,7 @@
                 id="quiet-filter"
                 type="search"
                 placeholder="Filter by address or domain"
-                aria-label="Filter the Don't ask again list"
+                aria-label="Filter muted senders"
                 autocomplete="off"
                 spellcheck="false"
               />
@@ -558,7 +579,7 @@
                 <option value="">All accounts</option>
               </select>
             </div>
-            <ul id="quiet-list" class="list" aria-label="Don't ask again"></ul>
+            <ul id="quiet-list" class="list" aria-label="Muted senders"></ul>
             <p id="quiet-empty" class="muted" hidden></p>
             <p id="quiet-cap" class="meta" data-tone="warn" hidden></p>
             <p id="quiet-status" class="status" role="status" hidden></p>

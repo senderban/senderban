@@ -66,11 +66,22 @@ describe("block list", () => {
   });
 
   it("refuses entries past MAX_ENTRIES", () => {
-    const store = new Store(openDatabase(":memory:"));
-    for (let i = 0; i < MAX_ENTRIES; i++) {
-      expect(store.add(entry(`u${String(i)}@example.com`)).ok).toBe(true);
+    // All but one row go in as one raw transaction: 5,000 `add` calls (a transaction and three statements each) took up to the 5 s test
+    // limit on a loaded machine (G7, 2026-12-01). The bound itself is still met through `add`: the last place is taken, the next refused.
+    const db = openDatabase(":memory:");
+    const insert = db.prepare(
+      "INSERT INTO entries (id, match, value, action, created_at, source) VALUES (?, 'exactAddress', ?, 'junk', ?, NULL)",
+    );
+    db.exec("BEGIN");
+    for (let i = 0; i < MAX_ENTRIES - 1; i++) {
+      insert.run(crypto.randomUUID(), `u${String(i)}@example.com`, "2026-10-24T12:00:00.000Z");
     }
+    db.exec("COMMIT");
+    const store = new Store(db);
+    expect(store.list()).toHaveLength(MAX_ENTRIES - 1);
+    expect(store.add(entry("last@example.com")).ok).toBe(true);
     expect(store.add(entry("one-too-many@example.com")).ok).toBe(false);
+    expect(store.list()).toHaveLength(MAX_ENTRIES);
   });
 
   it("removes by id and survives reopen", () => {

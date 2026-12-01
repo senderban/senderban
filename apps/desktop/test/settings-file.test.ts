@@ -15,6 +15,7 @@ const CHOSEN: Settings = {
   preferServerBlock: true,
   confirmBlocks: true,
   toastDuration: "short",
+  notificationStyle: "windows",
   checkUpdates: false,
 };
 
@@ -60,7 +61,19 @@ describe("SettingsStore", () => {
     const store = new SettingsStore(path);
     const unreadable = vi.fn();
     await store.load(unreadable);
-    expect(store.current).toEqual({ ...CHOSEN, checkUpdates: true });
+    expect(store.current).toEqual({ ...CHOSEN, checkUpdates: true, notificationStyle: "window" });
+    expect(unreadable).not.toHaveBeenCalled();
+  });
+
+  it("reads a 0.3 file, which has no notification style, with the window and the rest kept", async () => {
+    writeFileSync(
+      path,
+      '{"version":1,"settings":{"defaultAction":"trash","preferServerBlock":true,"confirmBlocks":true,"toastDuration":"short","checkUpdates":false}}',
+    );
+    const store = new SettingsStore(path);
+    const unreadable = vi.fn();
+    await store.load(unreadable);
+    expect(store.current).toEqual({ ...CHOSEN, notificationStyle: "window" });
     expect(unreadable).not.toHaveBeenCalled();
   });
 

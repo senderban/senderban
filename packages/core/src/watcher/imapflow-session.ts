@@ -89,6 +89,8 @@ export async function* reduceRows(
       row.envelope?.subject,
       row.headers,
       row.internalDate,
+      // imapflow decodes the envelope's encoded words (RFC 2047) and takes the quotes off (`decodeText`, imapflow 2.9.1).
+      row.envelope?.from?.[0]?.name,
     );
   }
 }

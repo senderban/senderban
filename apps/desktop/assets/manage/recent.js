@@ -63,7 +63,7 @@ function rcId(row) {
   return [row.account, row.from ?? "", String(row.receivedMs), row.subject].join("\n");
 }
 
-// `scopeOf` reads the row's "Only this sender / Whole domain" choice at the click, as the toast's choice box is read with its button.
+// `scopeOf` reads the row's "Only this sender / Whole domain" choice at the click (the toast has a Domain button for the same).
 function rcButton(label, act, row, scopeOf) {
   const button = document.createElement("button");
   button.type = "button";
@@ -220,7 +220,7 @@ function rcFillAccounts() {
   if (had.length === values.length && had.every((value, i) => value === values[i])) return;
   const all = document.createElement("option");
   all.value = "";
-  // The words of the other mailbox choices (Blocked senders, Don't ask again): one action, one name.
+  // The words of the other mailbox choices (Blocked senders, Muted senders): one action, one name.
   all.textContent = "All accounts";
   const options = names.map((name) => {
     const option = document.createElement("option");

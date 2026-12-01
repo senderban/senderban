@@ -93,6 +93,10 @@ Desktop-app client and gives Senderban its client ID. No client ID or secret is 
    account; both keep the mail, and Gmail empties Spam and Trash alike after 30 days). What cannot be applied (a whole domain, an
    address form the query contract refuses, the person's own address) is named in the result toast (same wording rule as ADR 0008
    point 3). The person's own addresses and own mail domains are never blocked on any account (amended 2026-10-28).
+   Amended 2026-12-01: a whole domain's miss on Gmail is the same on every domain block and the list's Gmail column shows it,
+   so with "Confirm each block" off a domain block that worked says nothing about it; with Confirm on the result leads with
+   it as a warning. Every other miss stays a warning whatever the setting. Reason: a live test read the old "✓ … verified …
+   Not blocked on Gmail" warning as a confirmation that the setting failed to switch off.
 
 ## Data
 

@@ -70,6 +70,7 @@ describe("Graph recent()", () => {
       from: "spam@news.example.com",
       subject: "a b",
       receivedMs: Date.UTC(2026, 10, 23, 11),
+      fromName: "Spam Co",
     });
     // A sender that cannot be matched stays, with nothing to click.
     expect(page.mail[0]?.from).toBeNull();

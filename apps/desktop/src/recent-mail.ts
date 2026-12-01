@@ -116,8 +116,8 @@ export interface RecentView {
 /**
  * What a row offers, as the toast of the same mail on the same account offers it (buildMailToastXml): Junk and Trash, "reject" (the
  * toast's red "Block") only where the server refuses and the person turned it on, Trash alone on Gmail; and the whole domain where the
- * toast has that choice. Mute is on every row that has a sender to click. One difference: while "Whole domain" is chosen the page
- * hides "Block" (recent.js), where the toast keeps it with a small line, so the row shows only what its click does.
+ * toast has its "Domain" button. Mute is on every row that has a sender to click. The row keeps a choice of who with Junk and Trash
+ * (the toast's "Domain" goes to the default folder only), and hides "Block" while "Whole domain" is chosen (recent.js).
  */
 export interface RecentOffer {
   readonly acts: readonly ("junk" | "trash" | "reject")[];
@@ -167,7 +167,7 @@ export function offered(target: RecentOffer, act: RecentAct, scope: BlockScope):
 
 /**
  * What an offered click does, as parseActivation reads the toast's: a whole domain is never refused at the server, so "Block" with
- * the domain chosen files it in the person's default folder (the toast's small line says so: "Block is for one sender"). The page
+ * the domain chosen files it in the person's default folder (parseActivation reads a 0.3/0.4 toast's choice box so). The page
  * no longer sends that pair (it hides "Block" while "Whole domain" is chosen); kept for an out-of-date or hand-made call.
  */
 export function recentAction(

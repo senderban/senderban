@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'"
+    />
+    <title>Senderban</title>
+    <link rel="stylesheet" href="notice.css" />
+  </head>
+  <body>
+    <div id="stack" class="stack"></div>
+    <template id="card-template">
+      <section class="card" role="dialog">
+        <div class="top">
+          <img class="app-icon" src="../toast/logo.png" alt="" />
+          <span>Senderban</span>
+          <span class="grow"></span>
+          <button type="button" class="x" data-close aria-label="Close">✕</button>
+        </div>
+        <div class="body">
+          <div class="id">
+            <img class="logo" src="../toast/logo.png" alt="" />
+            <div class="lines">
+              <p class="title">
+                <span class="name"></span><span class="sep"> · </span><span class="identity"></span>
+              </p>
+              <p class="subject"></p>
+            </div>
+          </div>
+          <div class="facts">
+            <span class="label">From</span><span class="value from"></span>
+            <span class="label">To</span><span class="value to"></span>
+            <div class="score">
+              <span class="score-text"></span>
+              <b><span class="dot"></span><span class="level"></span></b>
+            </div>
+          </div>
+          <div class="strip"></div>
+          <p class="note"></p>
+          <fieldset class="scope">
+            <legend>Apply to</legend>
+            <label class="tile"
+              ><input type="radio" value="address" checked />Only this sender</label
+            >
+            <label class="tile domain-tile" title="Not offered for this sender"
+              ><input type="radio" value="domain" />Whole domain</label
+            >
+          </fieldset>
+          <div class="buttons">
+            <button type="button" class="btn" data-act="junk">Junk</button>
+            <button type="button" class="btn" data-act="trash">Trash</button>
+            <button type="button" class="btn critical" data-act="reject">Block</button>
+            <button type="button" class="btn" data-act="mute">Mute</button>
+          </div>
+          <p class="block-note" hidden>Block: single senders only</p>
+          <p class="outcome" role="status"></p>
+        </div>
+      </section>
+    </template>
+    <script src="notice.js"></script>
+  </body>
+</html>

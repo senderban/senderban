@@ -5,6 +5,7 @@ const stEls = {
   action: document.getElementById("setting-action"),
   actionRow: document.getElementById("setting-action-row"),
   duration: document.getElementById("setting-duration"),
+  style: document.getElementById("setting-style"),
   server: document.getElementById("setting-server"),
   serverText: document.getElementById("setting-server-text"),
   confirm: document.getElementById("setting-confirm"),
@@ -40,6 +41,7 @@ function stDrawChoices(group, value) {
 function stDraw() {
   stDrawChoices(stEls.action, stWanted.defaultAction);
   stDrawChoices(stEls.duration, stWanted.toastDuration);
+  stDrawChoices(stEls.style, stWanted.notificationStyle);
   stEls.server.checked = stWanted.preferServerBlock;
   stEls.serverText.textContent = stWanted.preferServerBlock ? "On" : "Off";
   // The domain fallback only matters while Block is offered (toast.ts missingNote / parseActivation).
@@ -88,6 +90,7 @@ function stChoices(group, key) {
 
 stChoices(stEls.action, "defaultAction");
 stChoices(stEls.duration, "toastDuration");
+stChoices(stEls.style, "notificationStyle");
 stEls.server.addEventListener("change", () => {
   stChange({ preferServerBlock: stEls.server.checked });
 });

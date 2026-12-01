@@ -1,5 +1,5 @@
-/* global VISIBLE_MAX, els, senderValue, view, accountChoices, accountHolds, accountEmpty */
-// The Don't ask again page of the sandboxed manage page. Entries came from mail headers (untrusted): `senderValue` and `textContent` only.
+/* global VISIBLE_MAX, els, senderValue, view, showView, accountChoices, accountHolds, accountEmpty */
+// The Muted senders page of the sandboxed manage page. Entries came from mail headers (untrusted): `senderValue` and `textContent` only.
 // Each row is { value, source? }: source is the mailbox it was chosen in, absent before 0.3.
 // Scale: QUIET_MAX (2,000) short rows in memory, filtered per keystroke with no IPC, and at most VISIBLE_MAX rows drawn.
 const qtApi = window.senderban;
@@ -60,9 +60,40 @@ function qtRow({ value, source }) {
   return row;
 }
 
+const qtHint = {
+  row: document.getElementById("muted-hint"),
+  text: document.getElementById("muted-hint-text"),
+  show: document.getElementById("muted-hint-show"),
+};
+
+/**
+ * On Blocked senders: a filter that finds muted senders says so. A muted sender is not blocked, so it is not on that list, and a
+ * person looking for it there found nothing (Ali, 2026-12-01). Same filter as this page: up to QUIET_MAX rows per keystroke.
+ */
+function qtBlockedHint() {
+  const needle = els.filter.value.trim().toLowerCase();
+  const found =
+    qtEntries === null || needle === ""
+      ? 0
+      : qtEntries.filter((e) => e.value.includes(needle)).length;
+  qtHint.row.hidden = found === 0;
+  if (found === 0) return;
+  qtHint.text.textContent =
+    found === 1
+      ? "1 muted sender matches. Muted is not blocked: its mail is left alone, only the notification is off."
+      : `${String(found)} muted senders match. Muted is not blocked: their mail is left alone, only the notification is off.`;
+}
+
+qtHint.show.addEventListener("click", () => {
+  qtEls.filter.value = els.filter.value.trim();
+  qtEls.account.value = "";
+  showView("quiet");
+});
+
 function qtDraw() {
   if (qtEntries === null) return;
   qtEls.navCount.textContent = String(qtEntries.length);
+  qtBlockedHint();
   // Hidden, only the count shows: a burst of "changed" events does not rebuild rows nobody sees.
   if (view !== "quiet") return;
   const needle = qtEls.filter.value.trim().toLowerCase();
@@ -82,7 +113,7 @@ function qtDraw() {
   qtEls.empty.hidden = matching.length > 0;
   qtEls.empty.textContent =
     qtEntries.length === 0
-      ? "Choose Don't ask again on a notification to add a sender."
+      ? "Choose Mute on a notification to add a sender."
       : (accountEmpty(qtEls.account, qtEntries, needle) ?? "No sender matches this filter.");
   qtEls.cap.hidden = matching.length <= shown.length;
   qtEls.cap.textContent = `Showing the first ${String(VISIBLE_MAX)} of ${String(matching.length)}. Type to narrow the list.`;
