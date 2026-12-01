@@ -113,7 +113,9 @@ import {
   createHeldLanes,
   gmailCover,
   gmailAlreadyBlockedText,
+  GMAIL_SINGLE_ONLY,
   gmailMissNote,
+  withReachNotes,
   gmailSkippedNote,
   skippedAfterDone,
 } from "./gmail-lanes.js";
@@ -189,6 +191,8 @@ import { QuietStore } from "./quiet-file.js";
 import { SettingsStore } from "./settings-file.js";
 import { loadActivationSigner } from "./activation-key.js";
 import { restoreClicked } from "./restore-click.js";
+import { timedEngine } from "./click-timing.js";
+import type { ClickTimes } from "./click-timing.js";
 import { createRuleChecks, screenBlocked } from "./rule-check.js";
 import type { RuleChecks } from "./rule-check.js";
 import { createWatchHealth } from "./watch-health.js";
@@ -197,7 +201,9 @@ import { crashFields, createCrashStamp, installCrashGuard } from "./crash-guard.
 import { STORE_TOAST_ACTIVATOR_CLSID } from "./toast-activator.js";
 import { guardHelpTarget, readLoginItem, storeGates, writeLoginItem } from "./store-gates.js";
 import { ignoredClickHandler } from "./ignored-click.js";
-import { Toasts, spamStripUrls } from "./toasts.js";
+import { Toasts, spamStripUrls, toastLogoUrl } from "./toasts.js";
+import { Notices } from "./notices.js";
+import { createNotificationGate, mayInterrupt } from "./notification-gate.js";
 import type { ToastResult } from "./toasts.js";
 
 // What a Store (appx) install leaves out: the update check, the sponsor link, start at sign-in (store-gates.ts).
@@ -261,12 +267,47 @@ let quitBy: "unknown" | "tray" | "restart" | "crash" = "unknown";
 const states = new Map<string, WatcherState | GmailWatcherState>();
 let tray: Tray | null = null;
 let toasts: Toasts | null = null;
+/** Our own new-mail window (ADR 0021); null until start-up made it. */
+let notices: Notices | null = null;
+/** Asks Windows whether the person may be interrupted now (full screen, presentation, locked: no). */
+const notificationGate = createNotificationGate();
+/** The last gate answer that was logged: a line only when it changes, not one per mail. */
+let gateLogged: string | null = null;
 let manage: ManageWindow | null = null;
 /** The once-a-day release check; null until start() has read the settings. */
 let updates: UpdateChecker | null = null;
 /** Set once start() has finished; the manage window reads the list from it. */
 let runtime: Runtime | null = null;
 let startFailed = false;
+
+/**
+ * A new mail with its buttons: our window when the person chose it and Windows says they may be interrupted, else the Windows
+ * notification, which Windows holds back or shows by its own rules (Focus Assist, Do Not Disturb, full screen; ADR 0021).
+ */
+function showMail(toast: MailToast): void {
+  if (notices !== null && windowMayShow()) {
+    try {
+      notices.show(toast);
+      return;
+    } catch (error) {
+      // The window could not take it (a BrowserWindow that failed to build): the mail still gets its Windows notification.
+      logIpcError("notice:show", error);
+    }
+  }
+  toasts?.show(toast);
+}
+
+/** The person chose our window and Windows says they may be interrupted now; the gate's answer is logged when it changes. */
+function windowMayShow(): boolean {
+  if (settings.current.notificationStyle !== "window") return false;
+  const reading = notificationGate();
+  const said = reading.ok ? `state-${String(reading.state)}` : reading.reason;
+  if (said !== gateLogged) {
+    gateLogged = said;
+    log("notice-gate", { result: said });
+  }
+  return mayInterrupt(reading);
+}
 
 /** A toast without buttons: a state change the person should know about. */
 function notice(title: string, body: string): void {
@@ -936,11 +977,13 @@ async function start(): Promise<Runtime> {
             ? null
             : Math.round((Date.now() - message.deliveredAt) / 1000),
       });
-      toasts?.show({
+      showMail({
         id,
         accountId,
         issuedAt: Math.floor(Date.now() / 1000),
         sender: message.from,
+        // The sender's own word: shown on the toast after `senderDisplayName`, never logged.
+        ...(message.fromName === undefined ? {} : { senderName: message.fromName }),
         subject: message.subject,
         account: labels.get(accountId) ?? accountId,
         spamScore: message.spamScore,
@@ -1215,9 +1258,7 @@ async function start(): Promise<Runtime> {
     isOwn: (address) => isOwnMailbox(address, own.get()),
     isQuiet: (address) => isQuiet(address, quiet.entries),
     pending,
-    showMail: (toast) => {
-      toasts?.show(toast);
-    },
+    showMail,
     notice,
     noticeMail,
     onAnnounced: (laneId, sender) => {
@@ -1337,9 +1378,7 @@ async function start(): Promise<Runtime> {
     isOwn: (address) => isOwnMailbox(address, own.get()),
     isQuiet: (address) => isQuiet(address, quiet.entries),
     pending,
-    showMail: (toast) => {
-      toasts?.show(toast);
-    },
+    showMail,
     notice,
     noticeMail,
     onAnnounced: (laneId, sender) => {
@@ -1520,6 +1559,7 @@ async function shutdown(): Promise<void> {
   log("quit", { by: quitBy });
   current.health.stop();
   current.ruleChecks.stop();
+  notices?.closeAll();
   toasts?.closeAll();
   manage?.closeAll();
   current.engine.dispose();
@@ -1593,6 +1633,13 @@ app.on("render-process-gone", (_event, _contents, details) => {
 app.on("child-process-gone", (_event, details) => {
   log("child-gone", { type: details.type, reason: details.reason, code: details.exitCode });
 });
+
+// The notice window loads its page hidden and shows only once it drew (ADR 0021). Chromium gives the renderer of a hidden window
+// background priority: on a busy machine a new mail's page then took 24.8 s and more than 30 s (RC-9 and RC-8 logs, 2026-12-01),
+// so the mail fell back to the Windows notification. Probe on the packaged page at 100% CPU: hidden 0.5-1.6 s in 4 of 6, 37 s and
+// over 60 s in 2; with this switch 0.19-0.63 s in 6 of 6. It applies to every renderer of the app, all of them our own pages.
+// Chromium content switch kDisableRendererBackgrounding (content/public/common/content_switches.cc); set before ready.
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
 
 const addAccountArg = process.argv.find((a) => a.startsWith("--add-account="));
 
@@ -1747,6 +1794,7 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
     toasts = new Toasts({
       settings: () => settings.current,
       spamStrips: spamStripUrls(assets),
+      logo: toastLogoUrl(assets),
       signer: () => activationSigner,
       onActivation: () => {
         log("toast-activation");
@@ -1790,7 +1838,7 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         if (!added) {
           return {
             tone: "warn",
-            text: "The Don't ask again list is full. Open Senderban and remove some entries.",
+            text: "The Muted senders list is full. Open Senderban and remove some entries.",
           };
         }
         manage?.notifyChanged();
@@ -1798,6 +1846,9 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
       },
       onError: logIpcError,
       choose: async (id, scope, action, restore) => {
+        // From the click to its result, and the clicked account's write and read-back inside it (the log's `choice` line).
+        const clickedAt = Date.now();
+        const times: ClickTimes = {};
         const { store, engine, lanes, pending, labels, own } = await ready.promise;
         const restored = restoreClicked(pending, lanes, id, restore);
         let clicked = null as string | null;
@@ -1807,7 +1858,7 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
             {
               pending,
               store,
-              engine,
+              engine: timedEngine(engine, times),
               own: own.get(),
               accountIds: lanes,
               // A Gmail filter takes single addresses and Trash only: a click from a Gmail toast is held to that.
@@ -1847,6 +1898,11 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
           result: result.status,
           verified: result.status === "blocked" ? result.verified : undefined,
           restore: restored,
+          // An id may be the mailbox address (RC-12 logged one): the tag, as every other line.
+          account: clicked === null ? undefined : accountTag(clicked),
+          ms: Math.max(0, Date.now() - clickedAt),
+          syncMs: times.syncMs,
+          verifyMs: times.verifyMs,
         });
         manage?.notifyChanged();
         // On a Gmail account every single-address entry is a Trash filter, whatever action the list holds for it.
@@ -1868,18 +1924,42 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         const toast = describe(result, labels);
         if (result.status !== "blocked") return toast;
         // ADR 0009 point 6: the toast says where the choice was not applied (Gmail takes single addresses and Trash only).
-        const gmailNote =
-          (gmailLanes.size > 0
+        const gmailMiss =
+          gmailLanes.size > 0
             ? gmailMissNote(store.list(), result.target, (a) => isOwnMailbox(a, own.get()))
-            : "") + gmailSkippedNote(gmailSkipped);
+            : "";
+        const domainMiss = gmailMiss === GMAIL_SINGLE_ONLY ? gmailMiss : "";
+        const gmailNote = (domainMiss === "" ? gmailMiss : "") + gmailSkippedNote(gmailSkipped);
         const microsoftNote =
           (microsoftLanes.size > 0
             ? microsoftWideNote(store.list(), result.target, own.get())
             : "") + microsoftSkippedNote(microsoftSkipped);
-        const notes = gmailNote + microsoftNote;
-        // A place the block did not reach is a warning, so "Confirm each block" off cannot hide it.
-        return { tone: notes === "" ? toast.tone : "warn", text: toast.text + notes };
+        // A place the block did not reach is a warning, so "Confirm each block" off cannot hide it; Gmail's whole-domain
+        // miss is the one exception (withReachNotes).
+        return withReachNotes(
+          toast,
+          gmailNote + microsoftNote,
+          domainMiss,
+          settings.current.confirmBlocks,
+        );
       },
+    });
+    const mailToasts = toasts;
+    notices = new Notices(assets, {
+      settings: () => settings.current,
+      // The same step as a toast's button: `choose` or `quiet` with every gate, as a step of the window; never throws.
+      act: (id, scope, action) => mailToasts.answer(id, scope, action),
+      openRecent: () => {
+        log("notice-open", { window: manage === null ? "none" : "recent" });
+        manage?.showRecent();
+      },
+      fallback: (toast) => {
+        mailToasts.show(toast);
+      },
+      notice,
+      mayShow: windowMayShow,
+      log,
+      onError: logIpcError,
     });
     // How many list entries reach the person's own mail, so none of them applies. Never throws: an account is stored by then.
     const ownEntryCount = async (): Promise<number> => {

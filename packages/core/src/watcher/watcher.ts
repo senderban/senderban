@@ -49,6 +49,24 @@ export interface IncomingMessage {
    * folders keeps it, so it tells a new mail from an old one that came back to the Inbox.
    */
   readonly deliveredAt: number | null;
+  /**
+   * The name the From header gives the sender, decoded (RFC 2047), at most FROM_NAME_MAX; absent when there is none. The sender's own
+   * word: display only, checked again before a toast shows it (`senderDisplayName`), never logged, never a matching key.
+   */
+  readonly fromName?: string;
+}
+
+/**
+ * Unit: UTF-16 units of a sender's name kept from a header. A header line is at most 998 octets (RFC 5322 2.1.1); the toast shows 64
+ * (SENDER_NAME_MAX) and its check reads 4 times that, so this keeps what the check needs and no more of one hostile header.
+ */
+export const FROM_NAME_MAX = 256;
+
+/** A sender's name as kept on a row: bounded, or absent when the provider gave none. */
+export function keptFromName(raw: string | undefined | null): { fromName?: string } {
+  if (typeof raw !== "string" || raw.trim() === "") return {};
+  // A copy, not `slice` alone: a slice keeps the whole raw header alive for as long as the row is held (performance review W1).
+  return { fromName: Buffer.from(raw.slice(0, FROM_NAME_MAX), "utf8").toString("utf8") };
 }
 
 /** A mail whose From is not an address we can match: announced, with nothing to click. */
@@ -237,6 +255,7 @@ export function toIncoming(
   subject: string | undefined,
   headers?: Uint8Array,
   internalDate?: Date | string,
+  fromName?: string,
 ): IncomingRow {
   const parsed = fromAddress === undefined ? null : parseAddress(fromAddress);
   if (parsed?.ok !== true) return { uid, from: null, subject: sanitizeSubject(subject ?? "") };
@@ -246,6 +265,7 @@ export function toIncoming(
     subject: sanitizeSubject(subject ?? ""),
     spamScore: parseSpamScore(headers),
     deliveredAt: parseDeliveredAt(internalDate),
+    ...keptFromName(fromName),
   };
 }
 

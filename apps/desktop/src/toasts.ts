@@ -38,6 +38,8 @@ export interface ToastHandlers {
   readonly settings: () => Settings;
   /** `spamStripUrls`: the coloured line of a toast that has a spam score. */
   readonly spamStrips: Readonly<Record<SpamLevel, string>>;
+  /** `toastLogoUrl`: Senderban's logo on every mail toast. */
+  readonly logo: string;
   /** Signs and checks the tail of each click; null when this machine keeps no key, so no toast carries a sender. One promise, read once. */
   readonly signer: () => Promise<ActivationSigner | null>;
   /** Runs the block and describes the outcome. */
@@ -74,8 +76,17 @@ export interface ToastHandlers {
  * The strips of `assets/toast`. Windows draws them, not Electron, and Windows cannot read inside app.asar: an installed build keeps them
  * in app.asar.unpacked (`asarUnpack`, electron-builder.yml).
  */
+function toastFolder(assets: string): string {
+  return join(assets, "toast").replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+}
+
+/** Senderban's own logo beside a toast's first lines (018): one fixed file of `assets/toast`, the same for every mail. */
+export function toastLogoUrl(assets: string): string {
+  return pathToFileURL(join(toastFolder(assets), "logo.png")).href;
+}
+
 export function spamStripUrls(assets: string): Readonly<Record<SpamLevel, string>> {
-  const folder = join(assets, "toast").replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+  const folder = toastFolder(assets);
   const url = (level: SpamLevel): string => pathToFileURL(join(folder, `spam-${level}.png`)).href;
   return Object.fromEntries(SPAM_LEVELS.map((level) => [level, url(level)])) as Record<
     SpamLevel,
@@ -138,6 +149,7 @@ export class Toasts {
         ...this.#handlers.settings(),
         buttonStyle: BUTTON_STYLE,
         spamStrips: this.#handlers.spamStrips,
+        logo: this.#handlers.logo,
         ...optionalSigner(this.#signer),
       }),
     });

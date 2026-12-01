@@ -1,6 +1,7 @@
 # 0007 — Native Windows toasts instead of our own popup window
 
-Status: accepted (2026-10-25). Replaces the popup window of ADR 0004. Not yet measured on other Windows builds or with Focus Assist
+Status: accepted (2026-10-25). Replaces the popup window of ADR 0004. **Superseded for new mail by ADR 0021** (2026-12-01): the
+native toast stays as that window's fall-back, as the "Windows notification" choice, and for every notice that is not a new mail. Not yet measured on other Windows builds or with Focus Assist
 on.
 
 ## Decision

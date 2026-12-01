@@ -56,6 +56,8 @@ export interface OutlookIncoming {
   readonly from: string | null;
   /** Control and bidi characters removed. Display only. */
   readonly subject: string;
+  /** As `IncomingMessage.fromName`: the sender's display name, bounded; absent when none. Display only. */
+  readonly fromName?: string;
 }
 
 export interface OutlookCursor {
@@ -228,6 +230,7 @@ export class OutlookWatcher {
         id: mail.id,
         from: mail.from,
         subject: mail.subject,
+        ...(mail.fromName === undefined ? {} : { fromName: mail.fromName }),
       });
     } catch {
       // A consumer bug must not wedge the link on one message; it is counted so the log shows it.

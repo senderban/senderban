@@ -34,3 +34,9 @@ gets **Don't ask again**, and a list keeps those senders in `quiet.json` beside 
 Unit = announced mail: one lookup per label of the sender's domain, in a Set in memory, no I/O. A click is one atomic write. At most
 `QUIET_MAX` = 2,000 entries bound memory, the file and the page. Saves are queued, so two quick clicks lose neither. No timer, no table.
 A click still needs its pending id: past 24 hours or 200 announcements it says the message expired, and nothing changes.
+
+## Amendment 2026-12-01: the page is "Muted senders"
+
+The button on a notification says "Mute" and the page said "Don't ask again", so a person looking for a muted sender did not find
+it, and looked on Blocked senders. The page and its labels are now "Muted senders", the word of the button. A filter on Blocked
+senders that finds muted senders says so, with a button to that page. The file, the IPC names and the behaviour are unchanged.

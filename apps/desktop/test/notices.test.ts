@@ -1,0 +1,583 @@
+import { DEFAULT_SETTINGS } from "@senderban/core";
+import type { MailToast, Settings } from "@senderban/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
+import type { Log } from "../src/log.js";
+import type { ToastResult } from "../src/toasts.js";
+
+type Handler = (event: unknown, payload?: unknown) => unknown;
+interface WindowRecord {
+  id: number;
+  sent: { channel: string; payload: unknown }[];
+  bounds: { x: number; y: number; width: number; height: number } | null;
+  visible: boolean;
+  destroyed: boolean;
+  options: Record<string, unknown>;
+  /** The webContents listeners Notices registered, by event name. */
+  page: Map<string, (() => void)[]>;
+}
+const ipc = vi.hoisted(() => new Map<string, (event: unknown, payload?: unknown) => unknown>());
+const state = vi.hoisted(() => ({
+  windows: [] as WindowRecord[],
+  workArea: { x: 0, y: 0, width: 1920, height: 1032 },
+  screen: new Map<string, (() => void)[]>(),
+  load: (): Promise<void> => Promise.resolve(),
+}));
+
+// Just enough of Electron for Notices: windows that record what is sent to them and the listeners they got, one IPC table, a primary
+// display whose events a test can fire.
+vi.mock("electron", () => {
+  let nextId = 10;
+  const listen = (table: Map<string, (() => void)[]>, event: string, fn: () => void): void => {
+    table.set(event, [...(table.get(event) ?? []), fn]);
+  };
+  class FakeWindow {
+    readonly #record: WindowRecord;
+    readonly #closed: (() => void)[] = [];
+    readonly webContents;
+    constructor(options: Record<string, unknown>) {
+      const id = nextId++;
+      const record: WindowRecord = {
+        id,
+        sent: [],
+        bounds: null,
+        visible: false,
+        destroyed: false,
+        options,
+        page: new Map(),
+      };
+      this.#record = record;
+      state.windows.push(record);
+      this.webContents = {
+        id,
+        mainFrame: { processId: 1, routingId: id },
+        setWindowOpenHandler: () => undefined,
+        on: (event: string, fn: () => void) => {
+          listen(record.page, event, fn);
+        },
+        send: (channel: string, payload: unknown) => {
+          record.sent.push({ channel, payload });
+        },
+      };
+    }
+    isDestroyed = () => this.#record.destroyed;
+    isVisible = () => this.#record.visible;
+    showInactive = () => {
+      this.#record.visible = true;
+    };
+    hide = () => {
+      this.#record.visible = false;
+    };
+    setBounds = (bounds: { x: number; y: number; width: number; height: number }) => {
+      this.#record.bounds = bounds;
+    };
+    on = (event: string, fn: () => void) => {
+      if (event === "closed") this.#closed.push(fn);
+    };
+    destroy = () => {
+      if (this.#record.destroyed) return;
+      this.#record.destroyed = true;
+      this.#record.visible = false;
+      for (const fn of this.#closed) fn();
+    };
+    loadFile = () => state.load();
+  }
+  return {
+    BrowserWindow: FakeWindow,
+    ipcMain: {
+      handle: (channel: string, fn: Handler) => {
+        ipc.set(channel, fn);
+      },
+    },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea: state.workArea }),
+      on: (event: string, fn: () => void) => {
+        listen(state.screen, event, fn);
+      },
+    },
+  };
+});
+
+const { Notices, NOTICE_QUEUE_MAX, NOTICE_READY_MS, NOTICE_LINGER_MS, NOTICE_HOVER_MAX_MS } =
+  await import("../src/notices.js");
+
+const ID = (n: number) => `0b8c4e1a-6f2d-4c3b-9a7e-${String(n).padStart(12, "0")}`;
+const mail = (n: number, over: Partial<MailToast> = {}): MailToast => ({
+  id: ID(n),
+  sender: `sender${String(n)}@deals.example`,
+  subject: "Hello",
+  account: "me@example.org",
+  spamScore: null,
+  domain: "deals.example",
+  rejectsAtServer: false,
+  ...over,
+});
+
+let settings: Settings;
+let gateOpen: boolean;
+let act: Mock<(id: string, scope: string, action: string) => Promise<ToastResult>>;
+let openRecent: Mock<() => void>;
+let fallback: Mock<(toast: MailToast) => void>;
+let notice: Mock<(title: string, body: string) => void>;
+let log: Mock<Log>;
+let notices: InstanceType<typeof Notices>;
+
+const make = () =>
+  new Notices("C:/assets", {
+    settings: () => settings,
+    act,
+    openRecent,
+    fallback,
+    notice,
+    mayShow: () => gateOpen,
+    log,
+    onError: vi.fn(),
+  });
+const live = () => state.windows.filter((w) => !w.destroyed).at(-1);
+/** The event of a message from the newest window's own page. */
+const own = () => {
+  const id = live()?.id ?? -1;
+  return { sender: { id }, senderFrame: { processId: 1, routingId: id } };
+};
+const send = (payload: unknown, event: unknown = own()) => ipc.get("notice")?.(event, payload);
+/** The cards the page was last told to draw. */
+const cards = () => {
+  const views = live()?.sent.filter((s) => s.channel === "notice:view") ?? [];
+  return (
+    (
+      views.at(-1)?.payload as
+        { cards: { key: string; phase: string; acts: string[] }[] } | undefined
+    )?.cards ?? []
+  );
+};
+/** The page loads and draws: ready, then its height. */
+const drawn = (height = 260) => {
+  send({ type: "ready" });
+  send({ type: "size", height });
+};
+const fire = (table: Map<string, (() => void)[]>, event: string) => {
+  for (const fn of table.get(event) ?? []) fn();
+};
+const fallenBack = () => fallback.mock.calls.map(([toast]) => toast.id);
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  state.windows.length = 0;
+  state.screen.clear();
+  state.workArea = { x: 0, y: 0, width: 1920, height: 1032 };
+  state.load = () => Promise.resolve();
+  settings = { ...DEFAULT_SETTINGS, preferServerBlock: true };
+  gateOpen = true;
+  act = vi.fn(() => Promise.resolve<ToastResult>({ tone: "ok", text: "Done." }));
+  openRecent = vi.fn<() => void>();
+  fallback = vi.fn<(toast: MailToast) => void>();
+  notice = vi.fn<(title: string, body: string) => void>();
+  log = vi.fn<Log>();
+  notices = make();
+});
+afterEach(() => {
+  notices.closeAll();
+  vi.useRealTimers();
+});
+
+describe("Notices window", () => {
+  it("opens one hardened window that never takes focus, and shows it only once the page drew", () => {
+    notices.show(mail(1));
+    const win = live();
+    expect(win?.options).toMatchObject({
+      frame: false,
+      focusable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      show: false,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        devTools: false,
+        // A hidden page measures its height in an animation frame: with throttling on, a window hidden once never answers.
+        backgroundThrottling: false,
+      },
+    });
+    expect(win?.visible).toBe(false);
+    drawn(260);
+    expect(win?.visible).toBe(true);
+    // Bottom right of the work area, 12 px in.
+    expect(win?.bounds).toEqual({
+      x: 1920 - 12 - 380,
+      y: 1032 - 12 - 260,
+      width: 380,
+      height: 260,
+    });
+  });
+
+  it("holds every card in the same window, as many as fit, and queues the rest", () => {
+    for (const n of [1, 2, 3, 4, 5]) notices.show(mail(n));
+    drawn();
+    // 1032 px tall work area: three cards of up to 300 px fit.
+    expect(cards()).toHaveLength(3);
+    expect(state.windows).toHaveLength(1);
+    send({ type: "close", card: cards()[0]?.key });
+    expect(cards()).toHaveLength(3);
+  });
+
+  it("fits fewer cards on a smaller work area, and never none", () => {
+    state.workArea = { x: 0, y: 0, width: 1280, height: 688 };
+    for (const n of [1, 2, 3]) notices.show(mail(n));
+    drawn();
+    expect(cards()).toHaveLength(2);
+    notices.closeAll();
+    state.workArea = { x: 0, y: 0, width: 800, height: 200 };
+    const small = make();
+    small.show(mail(9));
+    send({ type: "ready" });
+    expect(cards()).toHaveLength(1);
+    small.closeAll();
+  });
+
+  it("sends a mail past the queue to the Windows notification at once, so none is dropped", () => {
+    const total = 3 + NOTICE_QUEUE_MAX + 2;
+    for (let n = 0; n < total; n += 1) notices.show(mail(n));
+    expect(fallenBack()).toEqual([ID(total - 2), ID(total - 1)]);
+    expect(log).toHaveBeenCalledWith("notice-fallback", { reason: "queue" });
+  });
+
+  it("asks the gate again when a waiting card's turn comes", () => {
+    for (const n of [1, 2, 3, 4]) notices.show(mail(n));
+    drawn();
+    gateOpen = false;
+    send({ type: "close", card: cards()[0]?.key });
+    expect(fallenBack()).toEqual([ID(4)]);
+    expect(log).toHaveBeenCalledWith("notice-fallback", { reason: "gate" });
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("hides the window with its last card, keeps the page a minute for the next mail, then lets it go", () => {
+    notices.show(mail(1));
+    drawn();
+    vi.advanceTimersByTime(24_999);
+    expect(cards()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    const win = live();
+    expect(win?.visible).toBe(false);
+    expect(win?.destroyed).toBe(false);
+    // The next mail in the minute reuses the loaded page: no new window, no new load.
+    notices.show(mail(2));
+    expect(state.windows).toHaveLength(1);
+    expect(cards()).toHaveLength(1);
+    send({ type: "size", height: 260 });
+    expect(win?.visible).toBe(true);
+    send({ type: "close", card: cards()[0]?.key });
+    vi.advanceTimersByTime(NOTICE_LINGER_MS - 1);
+    expect(win?.destroyed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(win?.destroyed).toBe(true);
+  });
+
+  it("keeps a card while the pointer is on the window, and counts on from where it stopped", () => {
+    settings = { ...settings, toastDuration: "short" };
+    notices.show(mail(1));
+    drawn();
+    vi.advanceTimersByTime(5_000);
+    send({ type: "hover", on: true });
+    vi.advanceTimersByTime(60_000);
+    expect(cards()).toHaveLength(1);
+    send({ type: "hover", on: false });
+    vi.advanceTimersByTime(2_999);
+    expect(live()?.visible).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("lets the pointer hold the cards only so long, in case the leave never comes", () => {
+    settings = { ...settings, toastDuration: "short" };
+    notices.show(mail(1));
+    drawn();
+    send({ type: "hover", on: true });
+    vi.advanceTimersByTime(NOTICE_HOVER_MAX_MS);
+    expect(cards()).toHaveLength(1);
+    vi.advanceTimersByTime(8_000);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("moves nothing under the pointer: a new mail waits until it leaves", () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "hover", on: true });
+    notices.show(mail(2));
+    expect(cards()).toHaveLength(1);
+    send({ type: "hover", on: false });
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("does not start an outcome's time while the pointer is still on the window that was clicked", async () => {
+    settings = { ...settings, confirmBlocks: true };
+    notices.show(mail(1));
+    drawn();
+    send({ type: "hover", on: true });
+    send({ type: "act", card: cards()[0]?.key, act: "junk", scope: "address" });
+    await settle();
+    expect(cards()[0]?.phase).toBe("done");
+    vi.advanceTimersByTime(60_000);
+    expect(cards()).toHaveLength(1);
+    send({ type: "hover", on: false });
+    vi.advanceTimersByTime(8_000);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("runs no card timer for 'until I close them'", () => {
+    settings = { ...settings, toastDuration: "until-closed" };
+    notices.show(mail(1));
+    drawn();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(3_600_000);
+    expect(cards()).toHaveLength(1);
+  });
+
+  it("opens Recent mail on a click on the card's body, and closes that card", () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "open", card: cards()[0]?.key });
+    expect(openRecent).toHaveBeenCalledTimes(1);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("draws again when a smaller display holds fewer cards, so no card stays with dead buttons", () => {
+    for (const n of [1, 2, 3]) notices.show(mail(n));
+    drawn(760);
+    expect(cards()).toHaveLength(3);
+    state.workArea = { x: 0, y: 0, width: 1280, height: 688 };
+    fire(state.screen, "display-metrics-changed");
+    expect(cards()).toHaveLength(2);
+  });
+});
+
+describe("Notices window failures", () => {
+  it("hands every card to the Windows notification when the page never draws", () => {
+    for (const n of [1, 2, 3, 4]) notices.show(mail(n));
+    vi.advanceTimersByTime(NOTICE_READY_MS);
+    expect(fallenBack()).toEqual([ID(1), ID(2), ID(3), ID(4)]);
+    expect(log).toHaveBeenCalledWith("notice-failed", {
+      reason: "timeout",
+      ready: false,
+      cards: 3,
+      queued: 1,
+    });
+    expect(live()).toBeUndefined();
+    // The next mail gets a new window.
+    notices.show(mail(5));
+    expect(live()).toBeDefined();
+  });
+
+  it("logs a page that was ready but never reported its size apart from one that never loaded", () => {
+    notices.show(mail(1));
+    send({ type: "ready" });
+    vi.advanceTimersByTime(NOTICE_READY_MS);
+    expect(fallenBack()).toEqual([ID(1)]);
+    expect(log).toHaveBeenCalledWith("notice-failed", {
+      reason: "timeout",
+      ready: true,
+      cards: 1,
+      queued: 0,
+    });
+  });
+
+  it("does not time out a page that drew", () => {
+    notices.show(mail(1));
+    drawn();
+    vi.advanceTimersByTime(NOTICE_READY_MS);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("hands the cards over when the page fails to load", async () => {
+    state.load = () => Promise.reject(new Error("ERR_FILE_NOT_FOUND"));
+    notices.show(mail(1));
+    await settle();
+    expect(fallenBack()).toEqual([ID(1)]);
+    expect(log).toHaveBeenCalledWith("notice-failed", {
+      reason: "load",
+      ready: false,
+      cards: 1,
+      queued: 0,
+    });
+  });
+
+  it.each(["did-fail-load", "render-process-gone"])("hands the cards over on %s", (event) => {
+    notices.show(mail(1));
+    notices.show(mail(2));
+    drawn();
+    const win = live();
+    if (win === undefined) throw new Error("no window");
+    fire(win.page, event);
+    expect(fallenBack()).toEqual([ID(1), ID(2)]);
+    expect(win.destroyed).toBe(true);
+  });
+
+  it("says a failed block whose card was closed while it ran, as the Windows notification would", async () => {
+    let finish: (value: ToastResult) => void = () => undefined;
+    act.mockImplementation(
+      () =>
+        new Promise<ToastResult>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    notices.show(mail(1));
+    drawn();
+    const key = cards()[0]?.key;
+    send({ type: "act", card: key, act: "junk", scope: "address" });
+    send({ type: "close", card: key });
+    finish({ tone: "error", text: "Could not write the rule." });
+    await settle();
+    expect(notice).toHaveBeenCalledWith("Senderban", "✗ Could not write the rule.");
+    // A card being blocked is not handed to the Windows notification as well.
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("keeps quiet about a block that worked whose card was closed, unless each block is to be confirmed", async () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: "junk", scope: "address" });
+    send({ type: "close", card: cards()[0]?.key });
+    await settle();
+    expect(notice).not.toHaveBeenCalled();
+  });
+});
+
+describe("Notices clicks", () => {
+  it("runs the card's own pending id with the act and scope it offered", async () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: "trash", scope: "domain" });
+    await settle();
+    expect(act).toHaveBeenCalledWith(ID(1), "domain", "trash");
+  });
+
+  it("files a whole domain in the default folder when Block comes with it", async () => {
+    notices.show(mail(1, { rejectsAtServer: true }));
+    drawn();
+    expect(cards()[0]?.acts).toEqual(["junk", "trash", "reject"]);
+    send({ type: "act", card: cards()[0]?.key, act: "reject", scope: "domain" });
+    await settle();
+    expect(act).toHaveBeenCalledWith(ID(1), "domain", "junk");
+  });
+
+  it("maps Mute to the quiet choice", async () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: "mute", scope: "address" });
+    await settle();
+    expect(act).toHaveBeenCalledWith(ID(1), "address", "quiet");
+  });
+
+  it.each([
+    ["Block the card did not show", mail(1), "reject", "address"],
+    ["Junk on a Gmail card", mail(1, { trashOnly: true }), "junk", "address"],
+    ["a whole domain on a Gmail card", mail(1, { trashOnly: true }), "trash", "domain"],
+    ["a whole domain the card greyed out", mail(1, { domain: null }), "junk", "domain"],
+  ] as const)("refuses %s", async (_name, toast, verb, scope) => {
+    notices.show(toast);
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: verb, scope });
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith("notice-click", { act: verb, scope, result: "not-offered" });
+  });
+
+  it("answers a card's first click only", async () => {
+    let finish: (value: ToastResult) => void = () => undefined;
+    act.mockImplementation(
+      () =>
+        new Promise<ToastResult>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    notices.show(mail(1));
+    drawn();
+    const key = cards()[0]?.key;
+    send({ type: "act", card: key, act: "junk", scope: "address" });
+    send({ type: "act", card: key, act: "trash", scope: "address" });
+    expect(cards()[0]?.phase).toBe("working");
+    finish({ tone: "warn", text: "Already handled." });
+    await settle();
+    expect(act).toHaveBeenCalledTimes(1);
+    // A warning stays on its card; the card is spent.
+    expect(cards()[0]?.phase).toBe("done");
+    send({ type: "act", card: key, act: "junk", scope: "address" });
+    await settle();
+    expect(act).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the card after a block that worked unless each block is to be confirmed", async () => {
+    notices.show(mail(1));
+    notices.show(mail(2));
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: "junk", scope: "address" });
+    await settle();
+    expect(cards()).toHaveLength(1);
+    settings = { ...settings, confirmBlocks: true };
+    send({ type: "act", card: cards()[0]?.key, act: "junk", scope: "address" });
+    await settle();
+    expect(cards()[0]?.phase).toBe("done");
+  });
+
+  it("ignores a message from another window, another frame, or no frame", async () => {
+    notices.show(mail(1));
+    drawn();
+    const key = cards()[0]?.key;
+    const message = { type: "act", card: key, act: "junk", scope: "address" };
+    const good = own();
+    send(message, { sender: { id: 999 }, senderFrame: good.senderFrame });
+    send(message, { sender: good.sender, senderFrame: { processId: 1, routingId: 999 } });
+    send(message, { sender: good.sender, senderFrame: null });
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("logs a malformed message by a fixed reason, and does nothing", async () => {
+    notices.show(mail(1));
+    drawn();
+    send({
+      type: "act",
+      card: cards()[0]?.key,
+      act: "junk",
+      scope: "address",
+      sender: "x@y.example",
+    });
+    send({ type: "act", card: "not-a-key", act: "junk", scope: "address" });
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith("notice-refused", { reason: "schema" });
+  });
+
+  it("does nothing for a key no card has", async () => {
+    notices.show(mail(1));
+    drawn();
+    send({
+      type: "act",
+      card: "7d2f0c9e-1b3a-4e5f-8a6b-9c0d1e2f3a4b",
+      act: "junk",
+      scope: "address",
+    });
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("never sends the page a pending id", () => {
+    notices.show(mail(1));
+    drawn();
+    const sent = JSON.stringify(live()?.sent);
+    expect(sent).not.toContain(ID(1));
+  });
+
+  it("answers nothing after quit", async () => {
+    notices.show(mail(1));
+    drawn();
+    const key = cards()[0]?.key;
+    const event = own();
+    notices.closeAll();
+    send({ type: "act", card: key, act: "junk", scope: "address" }, event);
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+  });
+});

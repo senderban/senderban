@@ -1,0 +1,359 @@
+/*
+ * The notice window (ADR 0021): a Windows notification's look, not the manage window's sea glass. The colours are Windows 11's own
+ * notification card (light #f3f3f3 / dark #2b2b2b), so a card sits among other apps' toasts. Fixed px: Electron scales DIP.
+ */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f3f3;
+  --fg: #1b1b1b;
+  --muted: #5c5c5c;
+  --line: #d1d1d1;
+  --control-border: #8a8a8a;
+  --button: #fbfbfb;
+  --button-hover: #f0f0f0;
+  --accent: #0f6cbd;
+  --accent-fg: #ffffff;
+  --critical: #c42b1c;
+  --critical-fg: #ffffff;
+  --low: #0f7b0f;
+  --medium: #9d5d00;
+  --high: #c42b1c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #2b2b2b;
+    --fg: #ffffff;
+    --muted: #c5c5c5;
+    --line: #444444;
+    --control-border: #9a9a9a;
+    --button: #373737;
+    --button-hover: #3d3d3d;
+    --accent: #4cc2ff;
+    --accent-fg: #000000;
+    --low: #6ccb5f;
+    --medium: #fce100;
+    --high: #ff99a4;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--fg);
+  user-select: none;
+}
+
+/* Newest card at the bottom, next to the taskbar; the window is exactly as tall as this. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.card {
+  box-sizing: border-box;
+  max-height: 300px;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: default;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 0 14px;
+  font-size: 12px;
+}
+.app-icon {
+  width: 16px;
+  height: 16px;
+}
+.grow {
+  flex: 1;
+}
+.x {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+.x:hover {
+  background: var(--button-hover);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 16px 14px;
+}
+
+.id {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.logo {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.lines {
+  flex: 1;
+  min-width: 0;
+}
+p {
+  margin: 0;
+}
+
+/* The name may be cut; the identity beside it never is (ADR 0021, A12): core cuts it to fit, keeping its end. */
+.title {
+  display: flex;
+  min-width: 0;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sep,
+.identity {
+  flex: none;
+}
+/* A flex item loses its edge spaces: kept here so the dot stands apart from the name. */
+.sep {
+  white-space: pre;
+}
+.subject {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  font-size: 13px;
+}
+.label {
+  grid-column: 1;
+  color: var(--muted);
+}
+.value {
+  grid-column: 2;
+  align-self: center;
+  overflow: hidden;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.score {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.score b {
+  display: block;
+  color: var(--fg);
+  font-size: 13px;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+.strip {
+  height: 4px;
+  border-radius: 2px;
+}
+[data-level="low"] .dot,
+[data-level="low"] .strip {
+  background: var(--low);
+}
+[data-level="medium"] .dot,
+[data-level="medium"] .strip {
+  background: var(--medium);
+}
+[data-level="high"] .dot,
+[data-level="high"] .strip {
+  background: var(--high);
+}
+
+.note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.scope {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.scope legend {
+  position: absolute;
+  left: -9999px;
+}
+.tile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--button);
+  font-size: 13px;
+}
+.tile:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* Greyed out by shape as well as colour: a dashed edge survives high contrast, where the colours of both states meet. */
+.tile:has(input:disabled) {
+  border-color: var(--line);
+  border-style: dashed;
+  color: var(--muted);
+}
+.tile input:disabled {
+  border-color: var(--line);
+}
+/* One choice of two, drawn as check boxes (Ali, 2026-12-01); they are radio buttons, so a reader says "1 of 2". */
+.tile input {
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--control-border);
+  border-radius: 3px;
+  background: transparent;
+  appearance: none;
+}
+.tile input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.tile input:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border: 2px solid var(--accent-fg);
+  border-top: 0;
+  border-right: 0;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.buttons {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 6px;
+}
+.btn {
+  height: 30px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--button);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+.btn:hover {
+  background: var(--button-hover);
+}
+.btn:disabled {
+  color: var(--muted);
+}
+.critical {
+  border-color: var(--critical);
+  background: var(--critical);
+  color: var(--critical-fg);
+}
+.critical:hover:not(:disabled) {
+  background: var(--critical);
+  filter: brightness(0.92);
+}
+/* A whole domain is never refused at the server: "Block" stays greyed out, as the greyed tile is (dashed edge survives high contrast). */
+.critical:disabled {
+  border-color: var(--line);
+  border-style: dashed;
+  background: var(--button);
+  color: var(--muted);
+}
+.block-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.outcome {
+  font-size: 13px;
+}
+.outcome[data-tone="warn"],
+.outcome[data-tone="error"] {
+  font-weight: 600;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (forced-colors: active) {
+  .tile input {
+    appearance: auto;
+  }
+  .tile input:checked::after {
+    content: none;
+  }
+  .tile:has(input:disabled) {
+    border-color: GrayText;
+    color: GrayText;
+  }
+  .dot,
+  .strip {
+    background: CanvasText !important;
+  }
+  .critical {
+    border: 2px solid ButtonText;
+  }
+  .critical:disabled {
+    border: 1px dashed GrayText;
+    color: GrayText;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --muted: var(--fg);
+    --line: var(--control-border);
+  }
+}

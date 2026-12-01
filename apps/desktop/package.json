@@ -6,7 +6,8 @@
   "type": "module",
   "main": "dist/main.js",
   "dependencies": {
-    "@senderban/core": "0.3.3"
+    "@senderban/core": "0.3.3",
+    "koffi": "3.3.8"
   },
   "devDependencies": {
     "electron": "45.3.0",

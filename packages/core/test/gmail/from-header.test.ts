@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ENCODED_WORDS_MAX,
   FROM_HEADER_MAX_CHARS,
   FROM_UNPARSABLE,
   parseFromHeaders,
@@ -24,7 +25,59 @@ describe("parseFromValue: the one mailbox of a From header", () => {
     ["punycode domain", "<x@bücher.example>", "x@xn--bcher-kva.example"],
   ];
   it.each(accepted)("%s", (_name, input, address) => {
-    expect(parseFromValue(input)).toEqual(ok(address));
+    // The address alone decides; a display name may ride along (checked below).
+    expect(parseFromValue(input)).toMatchObject(ok(address));
+  });
+
+  const named: [string, string, string | undefined][] = [
+    ["plain name", "Spam Inc <x@spam.example>", "Spam Inc"],
+    [
+      "quoted name, quotes kept for the toast's check",
+      '"Spam, Inc." <x@spam.example>',
+      '"Spam, Inc."',
+    ],
+    ["UTF-8 base64 word", "=?UTF-8?B?w7zDvA==?= <x@spam.example>", "üü"],
+    [
+      "Q word with underscore and hex",
+      "=?iso-8859-1?Q?M=FCller_GmbH?= <x@spam.example>",
+      "Müller GmbH",
+    ],
+    [
+      "two words, the space between dropped",
+      "=?UTF-8?Q?Deals?= =?UTF-8?Q?_Weekly?= <x@spam.example>",
+      "Deals Weekly",
+    ],
+    ["already decoded text passes as it is", "Bücher Söhne <x@spam.example>", "Bücher Söhne"],
+    ["unknown charset: no name", "=?x-nothing?B?w7w=?= <x@spam.example>", undefined],
+    ["bytes not of the charset: no name", "=?UTF-8?B?/w==?= <x@spam.example>", undefined],
+    ["a broken word left raw: no name", "=?UTF-8?B?w7w <x@spam.example>", undefined],
+    [
+      "a letter split across two words does not decode: no name",
+      "=?UTF-8?B?w6==?= =?UTF-8?B?vA==?= <x@spam.example>",
+      undefined,
+    ],
+    [
+      "Q word with a question mark left raw: no name",
+      "=?UTF-8?Q?a?b?= <x@spam.example>",
+      undefined,
+    ],
+    ["no name before the bracket", "<x@spam.example>", undefined],
+    ["bare address has no name", "x@spam.example", undefined],
+  ];
+  it("decodes no more than ENCODED_WORDS_MAX words: past them the name is padding", () => {
+    const word = "=?UTF-8?Q?a?=";
+    const fits = `${Array(ENCODED_WORDS_MAX).fill(word).join(" ")} <x@spam.example>`;
+    expect(parseFromValue(fits)).toMatchObject({ name: "a".repeat(ENCODED_WORDS_MAX) });
+    const over = `${Array(ENCODED_WORDS_MAX + 1)
+      .fill(word)
+      .join(" ")} <x@spam.example>`;
+    expect(parseFromValue(over)).toEqual(ok("x@spam.example"));
+  });
+
+  it.each(named)("reads the display name: %s", (_name, input, name) => {
+    const result = parseFromValue(input);
+    expect(result.ok).toBe(true);
+    expect(result.ok ? result.name : "refused").toBe(name);
   });
 
   const refused: [string, string][] = [
@@ -73,11 +126,14 @@ describe("parseFromValue: the one mailbox of a From header", () => {
   });
 
   it("a comma or semicolon inside a quoted name is part of the name", () => {
-    expect(parseFromValue('"Smith; John, Jr." <a@x.example>')).toEqual(ok("a@x.example"));
+    expect(parseFromValue('"Smith; John, Jr." <a@x.example>')).toEqual({
+      ...ok("a@x.example"),
+      name: '"Smith; John, Jr."',
+    });
   });
   it("a value of exactly the limit is still read", () => {
     const name = "n".repeat(FROM_HEADER_MAX_CHARS - "<a@x.example>".length - 1);
-    expect(parseFromValue(`${name}<a@x.example>`)).toEqual(ok("a@x.example"));
+    expect(parseFromValue(`${name}<a@x.example>`)).toEqual({ ...ok("a@x.example"), name });
   });
 });
 

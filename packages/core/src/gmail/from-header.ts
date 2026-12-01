@@ -10,8 +10,62 @@ export const FROM_HEADER_MAX_CHARS = 998;
 export const FROM_UNPARSABLE = "from-unparsable" as const;
 
 export type FromResult =
-  | { readonly ok: true; readonly address: string }
+  | {
+      readonly ok: true;
+      readonly address: string;
+      /** The display name before `<`, encoded words decoded; absent when there is none or it cannot be decoded. Display only. */
+      readonly name?: string;
+    }
   | { readonly ok: false; readonly reason: typeof FROM_UNPARSABLE };
+
+// RFC 2047 section 2: `=?charset?B|Q?text?=`, at most 75 characters each; white space between two of them is not part of the text
+// (section 6.2).
+const ENCODED_WORD =
+  /=\?([A-Za-z0-9_.:-]{1,40})(?:\*[A-Za-z0-9-]{1,20})?\?([BbQq])\?([^?\s]{0,75})\?=/gu;
+const BETWEEN_WORDS = /(\?=)\s+(?==\?)/gu;
+/** Unit: encoded words in one display name. The toast shows at most SENDER_NAME_COLUMNS (24) columns; 16 words hold far more. */
+export const ENCODED_WORDS_MAX = 16;
+
+function decodeWord(charset: string, encoding: string, text: string): string | null {
+  try {
+    const bytes =
+      encoding.toUpperCase() === "B"
+        ? Buffer.from(text, "base64")
+        : Buffer.from(
+            text
+              .replace(/_/gu, " ")
+              .replace(/=([0-9A-Fa-f]{2})/gu, (_m, hex: string) =>
+                String.fromCharCode(parseInt(hex, 16)),
+              ),
+            "latin1",
+          );
+    return new TextDecoder(charset.toLowerCase(), { fatal: true }).decode(bytes);
+  } catch {
+    // An unknown charset (RangeError) or bytes that are not of it (TypeError).
+    return null;
+  }
+}
+
+/**
+ * The display name of a `From` value, its encoded words (RFC 2047) decoded, or undefined: none, or a word that would not decode
+ * (shown raw it would read `=?utf-8?...`). Text that is already decoded passes as it is. Bounded by FROM_HEADER_MAX_CHARS.
+ */
+export function decodeDisplayName(raw: string): string | undefined {
+  // A real name is a few words; past ENCODED_WORDS_MAX it is padding, and decoding it would cost a decoder per word for nothing
+  // (performance review W3: a hostile 998-character header took 3 ms).
+  if ((raw.match(ENCODED_WORD)?.length ?? 0) > ENCODED_WORDS_MAX) return undefined;
+  // A word that would not decode is left as it was, so the `=?` test below catches it with any word the pattern did not take.
+  const text = raw
+    .replace(BETWEEN_WORDS, "$1")
+    .replace(
+      ENCODED_WORD,
+      (whole, charset: string, enc: string, body: string) =>
+        decodeWord(charset, enc, body) ?? whole,
+    );
+  if (text.includes("=?")) return undefined;
+  const name = text.trim();
+  return name === "" ? undefined : name;
+}
 
 const UNPARSABLE: FromResult = { ok: false, reason: FROM_UNPARSABLE };
 
@@ -96,5 +150,10 @@ export function parseFromValue(raw: string): FromResult {
   if (spec === "" || /\s/u.test(spec)) return UNPARSABLE;
 
   const parsed = parseAddress(spec);
-  return parsed.ok ? { ok: true, address: parsed.value.address } : UNPARSABLE;
+  if (!parsed.ok) return UNPARSABLE;
+  // Read only after the address is: the name never decides which address it is (see above).
+  const name = open === -1 ? undefined : decodeDisplayName(text.slice(0, open));
+  return name === undefined
+    ? { ok: true, address: parsed.value.address }
+    : { ok: true, address: parsed.value.address, name };
 }

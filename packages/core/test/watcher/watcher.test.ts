@@ -13,6 +13,8 @@ import {
   parseSpamScore,
   SPAM_HEADER_MAX_BYTES,
   SPAM_SCORE,
+  FROM_NAME_MAX,
+  keptFromName,
 } from "../../src/watcher/watcher.js";
 import type {
   Cursor,
@@ -777,5 +779,21 @@ describe("header sanitising", () => {
     expect(toIncoming(1, "a@example.com", "", undefined, raw)).toMatchObject({
       deliveredAt: expected,
     });
+  });
+});
+
+describe("the sender's name on a row", () => {
+  it("keeps the envelope's name beside the address, never in its place", () => {
+    const row = toIncoming(1, "offers@deals.example", "s", undefined, undefined, "Deals Weekly");
+    expect(row).toMatchObject({ from: "offers@deals.example", fromName: "Deals Weekly" });
+    // A name on an address we cannot match is not kept: the toast shows nothing to click.
+    expect(toIncoming(1, "not an address", "s", undefined, undefined, "Deals")).not.toHaveProperty(
+      "fromName",
+    );
+  });
+
+  it("keeps no name for none or a blank one, and bounds a huge one", () => {
+    for (const raw of [undefined, null, "", "   "]) expect(keptFromName(raw)).toEqual({});
+    expect(keptFromName("n".repeat(100_000)).fromName).toHaveLength(FROM_NAME_MAX);
   });
 });

@@ -1,4 +1,5 @@
 /* exported stateBadge, leaveAddView, senderValue, accountChoices, accountHolds, accountEmpty */
+/* global qtBlockedHint */
 // Runs in the sandboxed manage page. Every sender value came from a mail header (untrusted), so it
 // is only ever assigned through textContent. This file holds the frame (views, side bar, restart
 // bar) and the block list; the other page scripts share its global scope.
@@ -121,7 +122,7 @@ const VIEW_TITLE = {
   blocked: "Blocked senders",
   accounts: "Accounts",
   add: "Add mailbox",
-  quiet: "Don't ask again",
+  quiet: "Muted senders",
   settings: "Settings",
   help: "Help",
 };
@@ -397,6 +398,8 @@ function render() {
       ? "Nothing is blocked yet. Block a sender from the notification that appears with a new mail."
       : (accountEmpty(els.filterAccount, entries, needle) ??
         "No blocked sender matches this filter.");
+  // quiet.js loads after this file and owns the muted list: a filter here that finds a muted sender says so there.
+  if (typeof qtBlockedHint === "function") qtBlockedHint();
   els.listCap.hidden = matching.length <= shown.length;
   els.listCap.textContent = `Showing the first ${String(VISIBLE_MAX)} of ${String(matching.length)}. Type to narrow the list.`;
 }

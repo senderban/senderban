@@ -23,6 +23,7 @@ import type {
 } from "@senderban/core";
 import { accountTag } from "./log.js";
 import type { Log } from "./log.js";
+import type { ToastResult } from "./toasts.js";
 
 /**
  * An access token is renewed this long before Google ends it. Unit: milliseconds. Google's tokens live 3,599 s (measured);
@@ -243,6 +244,29 @@ export function gmailCover(
   return entry.match === "exactAddress" && isGmailMirrorable(entry.value) ? "trash" : "no";
 }
 
+/** A whole domain cannot reach Gmail: the same for every domain block, and the list's Gmail column shows it. */
+export const GMAIL_SINGLE_ONLY =
+  " Not blocked on Gmail: a Gmail filter takes single addresses only.";
+
+/**
+ * A block's result with the notes on places it did not reach (ADR 0009 point 6, amended 2026-12-01). `notes` are the misses
+ * that depend on this sender (own address, address form, Outlook, a skipped account): they make a warning, as before.
+ * `domainMiss` is GMAIL_SINGLE_ONLY or "": with "Confirm each block" off a block that worked stays quiet over it, since it
+ * is the same on every domain block and the list says it; with Confirm on the result leads with it as a warning.
+ */
+export function withReachNotes(
+  toast: ToastResult,
+  notes: string,
+  domainMiss: string,
+  confirm: boolean,
+): ToastResult {
+  if (notes !== "") return { tone: "warn", text: toast.text + domainMiss + notes };
+  if (domainMiss === "") return toast;
+  if (toast.tone !== "ok") return { tone: toast.tone, text: toast.text + domainMiss };
+  if (!confirm) return toast;
+  return { tone: "warn", text: `${domainMiss.trim()} ${toast.text.replace(/^✓ /u, "")}` };
+}
+
 /**
  * What the result toast adds after a block when a Gmail account is set up (ADR 0009 point 6): the choice is applied where it
  * exists, and the toast says where it was not. A Gmail filter takes single addresses only (any action is carried out as
@@ -255,9 +279,7 @@ export function gmailMissNote(
 ): string {
   const entry = list.find((e) => e.value === target);
   if (entry === undefined) return "";
-  if (entry.match !== "exactAddress") {
-    return " Not blocked on Gmail: a Gmail filter takes single addresses only.";
-  }
+  if (entry.match !== "exactAddress") return GMAIL_SINGLE_ONLY;
   if (isOwn?.(entry.value) === true) {
     return " Not blocked on Gmail: this is one of your own addresses (blocking it there could send your own mail to Trash).";
   }

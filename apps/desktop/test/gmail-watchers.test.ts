@@ -187,6 +187,18 @@ describe("createGmailWatchers: new mail", () => {
     expect(t.logs.some((l) => l.event === "gmail-poll")).toBe(true);
   });
 
+  it("hands the sender's name to the toast, never to the log", async () => {
+    const t = setup();
+    await started(t);
+    t.fake.deliver({ from: "Secret Name Ltd <offers@news.example.com>", subject: "s" });
+    await tick(2 * MINUTE);
+    expect(t.shown[0]).toMatchObject({
+      sender: "offers@news.example.com",
+      senderName: "Secret Name Ltd",
+    });
+    expect(JSON.stringify(t.logs)).not.toContain("Secret Name");
+  });
+
   it("renews the access token once for the filter client and the mail client together", async () => {
     const t = setup();
     await started(t);

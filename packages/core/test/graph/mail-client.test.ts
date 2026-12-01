@@ -83,12 +83,34 @@ describe("graph mail client: delta", () => {
           from: "spam@news.example.com",
           subject: "a b c",
           receivedMs: Date.UTC(2026, 10, 1, 12, 0, 5),
+          fromName: "Spam Co",
         },
       ],
       unreadable: 0,
       link: LINK,
       more: false,
     });
+  });
+
+  it("keeps the sender's name only beside an address it trusts, and none when Graph sends none", async () => {
+    const { client } = rig([
+      {
+        body: {
+          value: [
+            mail({ id: "named" }),
+            mail({ id: "nameless", from: { emailAddress: { address: "a@example.com" } } }),
+            mail({ id: "blank", from: { emailAddress: { name: " ", address: "a@example.com" } } }),
+            mail({
+              id: "untrusted",
+              from: { emailAddress: { name: "Bank", address: "not an address" } },
+            }),
+          ],
+          "@odata.deltaLink": LINK,
+        },
+      },
+    ]);
+    const page = await client.delta({ link: LINK });
+    expect(page.mail.map((m) => m.fromName)).toEqual(["Spam Co", undefined, undefined, undefined]);
   });
 
   it("says when the round goes on", async () => {
