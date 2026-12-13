@@ -1,16 +1,13 @@
-import {
-  accountLogins,
-  isCountrySuffix,
-  isFreemail,
-  isImapAccount,
-  mailboxKey,
-} from "@senderban/core";
+import { accountLogins, isImapAccount, isNotOffered, mailboxKey } from "@senderban/core";
 import type { AccountConfig, OwnMail } from "@senderban/core";
 import { mailDomain } from "./mxroute-settings.js";
 
-/** Other people's mail lives under these too, so one login never makes the whole domain the person's own. */
+/**
+ * Other people's mail lives under these too, so one login never makes the whole domain the person's own. The same test as the
+ * whole-domain offer: a login at hotmail.es or yahoo.fr made every sender there unblockable at the server until 0.4.1.
+ */
 function isSharedDomain(domain: string): boolean {
-  return isFreemail(domain) || isCountrySuffix(domain);
+  return isNotOffered(domain);
 }
 
 /**

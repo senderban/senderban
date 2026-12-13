@@ -91,6 +91,16 @@ export function appliedFor(
   return { applied: view.hasFolderLane || onGmail || onOutlook ? "yes" : "no", atServer };
 }
 
+/**
+ * After an Unblock: the entry that still files the address away (a domain on the list), said in a sentence, or nothing. "Unblocked"
+ * alone would read as delivered while the domain rule keeps moving its mail (bug hunt 2026-12-13).
+ */
+export function stillCoveredNote(cover: Pick<BlockEntry, "value" | "action"> | null): string {
+  if (cover === null) return "";
+  const folder = cover.action === "trash" ? "Trash" : "Junk";
+  return ` Its mail still goes to ${folder} through the rule for ${cover.value}.`;
+}
+
 /** The bracket in the "not up to date" notice. A code alone tells a person nothing where the cause is theirs to fix. */
 export function unsyncedReason(outcome: SyncOutcome): string {
   if (outcome.status !== "failed") return "some changes failed";

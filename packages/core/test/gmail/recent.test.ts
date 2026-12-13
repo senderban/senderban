@@ -55,6 +55,12 @@ describe("Gmail inbox list (Recent mail)", () => {
     expect(await client.inbox(1)).toEqual([]);
   });
 
+  it("reads 204 with no body as an empty Inbox, not a refusal", async () => {
+    const { fake, client } = setup();
+    fake.forced.push(204);
+    expect(await client.inbox(1)).toEqual([]);
+  });
+
   it("keeps only what was asked for, once each, and skips an odd id", async () => {
     const { fake, client } = setup();
     fake.forced.push({

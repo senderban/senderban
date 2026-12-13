@@ -228,4 +228,11 @@ describe("collectOwnMail", () => {
     expect(own.domains.has("mydomain.example")).toBe(true);
     expect(own.domains.has("icloud.com")).toBe(false);
   });
+
+  it("never owns a provider's country domain or a later-found provider", () => {
+    const own = collectOwnMail([stored("me@yahoo.ca"), stored("me@yahoo.fr")]);
+    expect(own.addresses.has("me@yahoo.ca")).toBe(true);
+    expect(own.domains.has("yahoo.ca")).toBe(false);
+    expect(own.domains.has("yahoo.fr")).toBe(false);
+  });
 });

@@ -276,6 +276,8 @@ export interface GraphClientOptions {
   readonly timeoutMs?: number;
   /** Called once per request, when the answer's headers are in (or when no answer came). */
   readonly onCall?: (call: GraphCall) => void;
+  /** See `BearerCallerOptions.dropAccessToken`: with it, a 401 is asked once more with a renewed token. */
+  readonly dropAccessToken?: (token: string) => void;
   /** Injectable for tests. Milliseconds. */
   readonly now?: () => number;
 }
@@ -407,6 +409,7 @@ export function createGraphClient(options: GraphClientOptions): GraphClient & Gr
     timeoutMs: options.timeoutMs ?? GRAPH_TIMEOUT_MS,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.onCall === undefined ? {} : { onCall: options.onCall }),
+    ...(options.dropAccessToken === undefined ? {} : { dropAccessToken: options.dropAccessToken }),
   });
   /** Until when Microsoft asked for quiet. Waiting it out is what ends a throttle soonest: it counts what is sent meanwhile. */
   let quietUntil = 0;

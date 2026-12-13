@@ -83,7 +83,7 @@ import { Menu, Tray, app, nativeImage, net, powerMonitor, safeStorage, shell } f
 import { checkAccount, checkCleanAccount } from "./account-check.js";
 import { cleanGapListener, cleanLane } from "./clean-lane.js";
 import type { AccountCheckStage } from "./account-check.js";
-import { appliedFor, laneViewOf, unsyncedReason } from "./applied.js";
+import { appliedFor, laneViewOf, stillCoveredNote, unsyncedReason } from "./applied.js";
 import type { HeldAddresses } from "./applied.js";
 import {
   AddAccountError,
@@ -2326,8 +2326,9 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         return reply;
       },
       unblock: async (id) => {
-        const { store, engine, lanes, labels, accounts } = await ready.promise;
-        const value = store.list().find((e) => e.id === id)?.value ?? "This sender";
+        const { store, engine, lanes, labels, accounts, own } = await ready.promise;
+        const removed = store.list().find((e) => e.id === id);
+        const value = removed?.value ?? "This sender";
         // Read before the Unblock: a lane that is gone cannot take the address off, and its mail goes on being refused.
         const stranded = strandedOnBlacklist(
           value,
@@ -2362,8 +2363,16 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         const outcome = describeUnblock(value, result, labels);
         // A Gmail account with no lane keeps its filter: the person is told, or "unblocked" would read as done.
         if (result.status !== "unblocked") return outcome;
+        // An address under a domain still on the list goes on being filed by that rule: "unblocked" alone would read as delivered.
+        const cover =
+          removed?.match === "exactAddress"
+            ? coveringEntry(store.list(), removed.value, own.get())
+            : null;
         const withGmail =
-          outcome.text + gmailSkippedNote(gmailSkipped) + microsoftSkippedNote(microsoftSkipped);
+          outcome.text +
+          stillCoveredNote(cover) +
+          gmailSkippedNote(gmailSkipped) +
+          microsoftSkippedNote(microsoftSkipped);
         return stranded
           ? {
               tone: "warn",

@@ -233,11 +233,24 @@ describe("createGmailWatchers: what the person is told", () => {
   it("stops and says so when Google refuses the sign-in", async () => {
     const t = setup();
     await started(t);
-    t.fake.forcedFor.set("GET", [{ status: 401, body: { error: { status: "UNAUTHENTICATED" } } }]);
+    // Two: the first 401 is asked once more with a renewed token, the second stands.
+    const refused = { status: 401, body: { error: { status: "UNAUTHENTICATED" } } };
+    t.fake.forcedFor.set("GET", [refused, refused]);
     await tick(2 * MINUTE);
     expect(t.trayStates.at(-1)).toEqual([t.built.lanes[0]?.laneId, "halted-auth"]);
     expect(t.notices.filter((n) => n.title === "Senderban stopped watching")).toHaveLength(1);
     expect(t.notices.at(-1)?.body).toContain("Sign in again");
+  });
+
+  it("renews the token and keeps watching after one 401: an access token can end early", async () => {
+    const t = setup();
+    await started(t);
+    expect(t.refresh).toHaveBeenCalledTimes(1);
+    t.fake.forcedFor.set("GET", [{ status: 401, body: { error: { status: "UNAUTHENTICATED" } } }]);
+    await tick(2 * MINUTE);
+    expect(t.refresh).toHaveBeenCalledTimes(2);
+    expect(t.trayStates.at(-1)?.[1]).not.toBe("halted-auth");
+    expect(t.notices.filter((n) => n.title === "Senderban stopped watching")).toHaveLength(0);
   });
 
   it("says Gmail's limit was reached when it answers 429, once", async () => {

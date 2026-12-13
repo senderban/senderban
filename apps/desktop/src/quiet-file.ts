@@ -1,4 +1,5 @@
 import { readFile, rename, stat } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   QUIET_ENTRY_MAX,
   QUIET_MAX,
@@ -15,18 +16,28 @@ const FILE_MAX_BYTES = QUIET_MAX * ((QUIET_ENTRY_MAX + SOURCE_MAX) * 4 + 64) + 6
 
 type Rows = ReadonlyMap<string, string | undefined>;
 
+// A file another program holds for a moment (a scanner, a backup: EBUSY, EPERM) is read again, not set aside: 3 tries, 250 ms
+// apart, at start only. Unit: tries, milliseconds.
+const READ_TRIES = 3;
+const READ_RETRY_MS = 250;
+
 /**
  * The "Don't ask again" list (ADR 0016). Scale: one read at start, one write per click, a lookup in memory per announced mail. Saves
  * wait for each other, so two quick clicks cannot lose one. Each value keeps the mailbox it was chosen in, for the page's filter only.
  */
 export class QuietStore {
   readonly #path: string;
+  /** Unit: milliseconds between read tries; a test passes a shorter one. */
+  readonly #retryMs: number;
   #rows: Rows = new Map();
   #entries: ReadonlySet<string> = new Set();
   #queue: Promise<unknown> = Promise.resolve();
+  // Set while the file is there but could not be opened or moved aside: a change reads it first, so a click never writes over it.
+  #unopened: ((reason: string) => void) | null = null;
 
-  constructor(path: string) {
+  constructor(path: string, retryMs: number = READ_RETRY_MS) {
     this.#path = path;
+    this.#retryMs = retryMs;
   }
 
   /** The values, for the lookup on every announced mail. */
@@ -43,23 +54,46 @@ export class QuietStore {
 
   /**
    * A missing file is a first start. A file that cannot be used means notifications show, the safe side, and it is kept under another
-   * name, so the next click does not write over a list the person may want back. `onUnreadable` gets a fixed reason, never the content.
-   * A version-1 file (0.2) is read as rows with no mailbox; the next change writes version 2.
+   * name (left where it is, and not written over, if it cannot be moved), so the next click does not write over a list the person
+   * may want back. `onUnreadable` gets a fixed reason, never the content.
+   * A version-1 file (0.2) is read as rows with no mailbox; the next change writes version 2. A file that cannot be opened
+   * (EBUSY, EPERM) is its content unknown, not bad: it is kept where it is, reported as "locked", and read again before a change.
    */
   async load(onUnreadable: (reason: string) => void): Promise<void> {
-    try {
-      if ((await stat(this.#path)).size > FILE_MAX_BYTES) {
-        await this.#setAside(onUnreadable, "too-large");
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        this.#unopened = (await this.#read(onUnreadable)) ? null : onUnreadable;
         return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") {
+          this.#unopened = null;
+          return;
+        }
+        // No code: the text is not JSON, a content fault that another read does not mend.
+        if (code === undefined) {
+          this.#unopened = (await this.#setAside(onUnreadable, "unreadable")) ? null : onUnreadable;
+          return;
+        }
+        if (attempt >= READ_TRIES) {
+          this.#unopened = onUnreadable;
+          onUnreadable("locked");
+          return;
+        }
+        await delay(this.#retryMs);
       }
-      const parsed = QuietFileSchema.safeParse(JSON.parse(await readFile(this.#path, "utf8")));
-      if (parsed.success)
-        this.#set(new Map(quietRows(parsed.data).map((row) => [row.value, row.source])));
-      else await this.#setAside(onUnreadable, "invalid");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      await this.#setAside(onUnreadable, "unreadable");
     }
+  }
+
+  /** False when the file cannot be used and could not be moved aside: it must not be written over. */
+  async #read(onUnreadable: (reason: string) => void): Promise<boolean> {
+    if ((await stat(this.#path)).size > FILE_MAX_BYTES) {
+      return this.#setAside(onUnreadable, "too-large");
+    }
+    const parsed = QuietFileSchema.safeParse(JSON.parse(await readFile(this.#path, "utf8")));
+    if (!parsed.success) return this.#setAside(onUnreadable, "invalid");
+    this.#set(new Map(quietRows(parsed.data).map((row) => [row.value, row.source])));
+    return true;
   }
 
   /** False when the list is full. A value already there is a success with no write, and keeps the mailbox it was first chosen in. */
@@ -88,6 +122,11 @@ export class QuietStore {
   /** The new list takes effect once it is on disk, so a failed save never shows as a choice that a restart would lose. */
   #change(plan: (current: Rows) => { next: Rows | null; result: boolean }): Promise<boolean> {
     const write = async (): Promise<boolean> => {
+      const unopened = this.#unopened;
+      if (unopened !== null) {
+        await this.load(unopened);
+        if (this.#unopened !== null) throw new Error("the Muted senders file could not be opened");
+      }
       const { next, result } = plan(this.#rows);
       if (next !== null) {
         const entries = [...next].map(([value, source]) =>
@@ -103,8 +142,11 @@ export class QuietStore {
     return run;
   }
 
-  async #setAside(onUnreadable: (reason: string) => void, reason: string): Promise<void> {
+  async #setAside(onUnreadable: (reason: string) => void, reason: string): Promise<boolean> {
     onUnreadable(reason);
-    await rename(this.#path, `${this.#path}.unreadable`).catch(() => undefined);
+    return rename(this.#path, `${this.#path}.unreadable`).then(
+      () => true,
+      () => false,
+    );
   }
 }

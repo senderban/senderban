@@ -17,6 +17,8 @@ export interface GoogleCallerOptions {
   readonly timeoutMs?: number;
   /** Called once per request, when the answer's headers are in (or when no answer came). */
   readonly onCall?: (call: GoogleCall) => void;
+  /** See `BearerCallerOptions.dropAccessToken`: with it, a 401 is asked once more with a renewed token. */
+  readonly dropAccessToken?: (token: string) => void;
 }
 
 export type GoogleCaller = (
@@ -39,5 +41,6 @@ export function createGoogleCaller(options: GoogleCallerOptions): GoogleCaller {
     timeoutMs: options.timeoutMs ?? GOOGLE_TIMEOUT_MS,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.onCall === undefined ? {} : { onCall: options.onCall }),
+    ...(options.dropAccessToken === undefined ? {} : { dropAccessToken: options.dropAccessToken }),
   });
 }

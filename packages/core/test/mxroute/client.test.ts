@@ -226,6 +226,12 @@ describe("MXroute client list", () => {
     expect(await client.list("example.com")).toEqual(["@163.com", "a@example.com"]);
   });
 
+  it("reads 204 with no body as an empty list (the Unblock of the last entry reads it back)", async () => {
+    const { fake, client } = setup();
+    fake.forced.push(204);
+    expect(await client.list("example.com")).toEqual([]);
+  });
+
   it.each([
     ["not JSON", "<html>"],
     ["wrong shape", JSON.stringify({ success: true, data: "x" })],

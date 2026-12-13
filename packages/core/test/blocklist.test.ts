@@ -78,6 +78,43 @@ describe("domains that are not offered", () => {
     },
   );
 
+  it.each([
+    "hotmail.es",
+    "hotmail.it",
+    "outlook.es",
+    "live.nl",
+    "yahoo.ca",
+    "yahoo.com.br",
+    "yahoo.co.in",
+    "gmx.at",
+    "windowslive.com",
+    "gmx.biz",
+    "gmx.org",
+    "gmx.info",
+  ])("%s is a mail provider: never offered", (domain) => {
+    expect(isNotOffered(domain)).toBe(true);
+    expect(isNotOffered(`mail.${domain}`)).toBe(true);
+  });
+
+  it("knows a provider by its name under a country ending, listed or not", () => {
+    expect(isNotOffered("hotmail.zz")).toBe(true);
+    expect(isNotOffered("mail.yahoo.zz")).toBe(true);
+  });
+
+  it("offers a provider's name under an ending that is no country's", () => {
+    expect(isNotOffered("live.test")).toBe(false);
+    expect(isNotOffered("yahoo.invalid")).toBe(false);
+  });
+
+  it("matches the provider's whole name only, not a name that contains it", () => {
+    expect(isNotOffered("hotmail-deals.example")).toBe(false);
+    expect(isNotOffered("hotmail.example.com")).toBe(false);
+  });
+
+  it("refuses no stored entry for a provider name: the offer stops, a 0.4.0 entry keeps its lane", () => {
+    expect(checkEntry({ ...base, match: "subdomains", value: "yahoo.ca" }).ok).toBe(true);
+  });
+
   it("covers the subdomains of a mail provider found after 0.1.3", () => {
     const provider = "yahoo.fr";
     expect(isNotOffered(`mail.${provider}`)).toBe(true);

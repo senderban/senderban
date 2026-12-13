@@ -124,6 +124,8 @@ export interface GmailClientOptions {
   readonly timeoutMs?: number;
   /** Called once per request, when the answer's headers are in (or when no answer came). */
   readonly onCall?: (call: GoogleCall) => void;
+  /** See `BearerCallerOptions.dropAccessToken`: with it, a 401 is asked once more with a renewed token. */
+  readonly dropAccessToken?: (token: string) => void;
 }
 
 /** `failedPrecondition` alone is not enough (other preconditions exist): the message must say it too. Read, never repeated. */
@@ -167,6 +169,8 @@ export function createGmailClient(options: GmailClientOptions): GmailFilterClien
         throw error;
       }
       const { status, json } = answer;
+      // Measured live 2026-12-13: a mailbox with no filters can be answered 204 with no body, not 200 `{}`.
+      if (status === 204) return { filters: [], unreadable: 0 };
       if (status !== 200) throw failure(status, json, "filters list");
       const parsed = ListAnswer.safeParse(json);
       if (!parsed.success) throw malformed("filters list");

@@ -198,6 +198,12 @@ export function createMxrouteClient(options: MxrouteClientOptions): MxrouteClien
     signal: AbortSignal | undefined,
   ): Promise<readonly string[]> {
     const { status, response } = await call("GET", path, what, signal);
+    // 204 is "no content" (RFC 9110 §15.3.5): an empty list, which the Unblock of the last entry reads back. Not seen from MXroute
+    // yet; Gmail's filters.list was measured answering an empty list this way (2026-12-13).
+    if (status === 204) {
+      await response.body?.cancel();
+      return [];
+    }
     if (status !== 200) {
       await response.body?.cancel();
       throw failure(status, what);

@@ -289,6 +289,20 @@ export async function blockPending(
   if (problem !== null) return { status: "not-applied", target, detail: problem, accountId };
 
   const check = await deps.engine.verify(accountId);
+  // verify compares the provider with what was written: a change the round left for later (a backlog past a provider's cap) may be
+  // this very rule, which no read-back can confirm yet. Not "not blocked" either: the round that sends it is already scheduled.
+  const waiting = outcome.status === "applied" ? (outcome.deferred ?? 0) : 0;
+  if (check.status === "verified" && waiting > 0) {
+    return {
+      status: "blocked",
+      target,
+      action,
+      verified: false,
+      detail: `${String(waiting)} change(s) still waiting for the next round`,
+      accountId,
+      otherAccounts,
+    };
+  }
   switch (check.status) {
     case "verified":
       return {

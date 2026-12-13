@@ -113,6 +113,20 @@ const FREEMAIL_NOT_OFFERED: ReadonlySet<string> = new Set([
   "ttmail.com",
   "superonline.com",
   "yaani.com",
+  // Found offered as a whole domain on 2026-12-13; PROVIDER_NAMES covers the other country endings of these providers.
+  "hotmail.es",
+  "hotmail.it",
+  "outlook.es",
+  "live.nl",
+  "yahoo.ca",
+  "yahoo.com.br",
+  "yahoo.co.in",
+  "gmx.at",
+  // Held by name until the name match was limited to country endings.
+  "windowslive.com",
+  "gmx.biz",
+  "gmx.org",
+  "gmx.info",
 ]);
 
 function isListed(list: ReadonlySet<string>, domain: string): boolean {
@@ -194,6 +208,45 @@ export function hasKnownTop(domain: string): boolean {
   return parse(domain, { ...SUFFIX_OPTIONS, allowPrivateDomains: false }).isIcann === true;
 }
 
+/**
+ * Mail providers that run the same free service under many country endings, so a name list never ends (eight of them were offered
+ * as a whole domain until 2026-12-13, now at the end of FREEMAIL_NOT_OFFERED). Matched on the name in front of a country's suffix.
+ * Offer only, like FREEMAIL_NOT_OFFERED: `checkEntry` must not refuse a stored entry.
+ */
+const PROVIDER_NAMES: ReadonlySet<string> = new Set([
+  "gmail",
+  "googlemail",
+  "hotmail",
+  "outlook",
+  "live",
+  "msn",
+  "windowslive",
+  "yahoo",
+  "ymail",
+  "rocketmail",
+  "aol",
+  "icloud",
+  "gmx",
+  "yandex",
+  "zoho",
+  "protonmail",
+]);
+
+/** A country's ending, bare or second-level (.es, .com.br). Under .shop or .top the same names are anyone's to register. */
+const COUNTRY_SUFFIX = /^(?:(?:co|com|net|org|ne|or)\.)?[a-z]{2}$/;
+
+function isProviderName(domain: string): boolean {
+  const { domainWithoutSuffix, publicSuffix } = parse(domain, {
+    ...SUFFIX_OPTIONS,
+    allowPrivateDomains: false,
+  });
+  return (
+    domainWithoutSuffix !== null &&
+    PROVIDER_NAMES.has(domainWithoutSuffix) &&
+    COUNTRY_SUFFIX.test(publicSuffix ?? "")
+  );
+}
+
 /** True for a domain that other people's mail lives under, so it is never offered as a whole-domain block (K7). Input must be lowercase ASCII. */
 export function isNotOffered(domain: string): boolean {
   return (
@@ -201,6 +254,7 @@ export function isNotOffered(domain: string): boolean {
     (domain.split(".").at(-1)?.length ?? 0) < 2 ||
     isFreemail(domain) ||
     isListed(FREEMAIL_NOT_OFFERED, domain) ||
+    isProviderName(domain) ||
     isCountrySuffix(domain) ||
     isPublicSuffix(domain)
   );
