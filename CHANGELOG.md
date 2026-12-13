@@ -4,6 +4,28 @@ All notable changes are listed here, newest first. Versions follow Semantic Vers
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-13
+
+### Fixed
+
+- Gmail: a mailbox with no filters of its own could not block anyone ("Not blocked: Google refused the request"). Google
+  answers an empty filter list with no content at all, which is now read as an empty list. The same answer is now
+  accepted for an empty Inbox in Recent mail and for an empty MXroute blacklist.
+- **Whole domain** is no longer offered for free mail domains under a country ending, such as hotmail.es, yahoo.ca or
+  gmx.at: one click would have filed every sender of that provider away. A login at such a domain no longer makes the
+  whole domain count as your own either, so its spammers can be refused at the server.
+- An Outlook or Gmail account that was refused once by its provider with an access token that ended early stopped
+  watching until Senderban was restarted. It now gets a new token and asks once more.
+- A new mail that came while the notification window was hidden could stay unseen until Senderban was closed, if the
+  window did not answer. After 30 seconds it now goes to the Windows notification.
+- The Muted senders list was set aside as unreadable when another program (a virus scanner, a backup) held the file for
+  a moment at start. It is now read again, and never written over before it has been read.
+- A block whose rule is still waiting for the provider's next round no longer says "verified".
+- Unblocking a sender whose whole domain is still blocked now says that its mail keeps going to Junk or Trash through
+  the domain rule.
+- Uninstalling Senderban now also removes its "start when I sign in" entry, so Windows no longer tries to start a
+  program that is gone. An update keeps it.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added

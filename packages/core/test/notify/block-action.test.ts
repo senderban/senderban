@@ -398,6 +398,18 @@ describe("blockPending", () => {
     });
   });
 
+  it("does not call a block read back while its round left changes for later: it may be this rule", async () => {
+    const { deps } = setup({
+      outcome: { accountId: "a", status: "applied", applied: 1, failed: 0, deferred: 2 },
+    });
+    const result = await blockPending(deps, ID, "address");
+    expect(result).toMatchObject({
+      status: "blocked",
+      verified: false,
+      detail: "2 change(s) still waiting for the next round",
+    });
+  });
+
   it("says that only the clicked account was read back when others were merely queued", async () => {
     const { deps } = setup();
     const result = await blockPending({ ...deps, accountIds: ["a", "b", "c"] }, ID, "address");

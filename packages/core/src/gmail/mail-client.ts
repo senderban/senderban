@@ -358,6 +358,9 @@ export function createGmailMailClient(
         GOOGLE_BODY_MAX_BYTES,
         signal,
       );
+      // 204 is "no content" (RFC 9110 §15.3.5): filters.list was measured answering it for an empty list (2026-12-13). Not seen
+      // here yet; this request's field mask could leave nothing the same way on an empty Inbox.
+      if (status === 204) return [];
       if (status !== 200) throw apiFailure(status, googleErrorReason(json), "message list");
       const parsed = InboxAnswer.safeParse(json);
       if (!parsed.success) throw malformed("message list");

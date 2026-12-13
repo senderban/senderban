@@ -52,6 +52,39 @@ describe("Gmail filter client", () => {
     expect(await client.list()).toEqual({ filters: [], unreadable: 0 });
   });
 
+  it("asks once more with a renewed token after a 401, and a second 401 stands", async () => {
+    const fake = new FakeGmail();
+    const dropped: string[] = [];
+    let kept = "ya29.ended-early";
+    const client = createGmailClient({
+      getAccessToken: () => Promise.resolve(kept),
+      dropAccessToken: (token) => {
+        dropped.push(token);
+        kept = fake.token;
+      },
+      fetch: fake.fetch,
+    });
+    expect(await client.list()).toEqual({ filters: [], unreadable: 0 });
+    expect(dropped).toEqual(["ya29.ended-early"]);
+
+    fake.forced.push(401, 401);
+    expect(await codeOf(client.list())).toBe("AUTH_REQUIRED");
+    expect(dropped).toHaveLength(2);
+  });
+
+  it("without a way to drop the token, a 401 is not asked again", async () => {
+    const { fake, calls, client } = setup();
+    fake.forced.push(401);
+    expect(await codeOf(client.list())).toBe("AUTH_REQUIRED");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("list: 204 with no body is an empty list (a mailbox with no filters)", async () => {
+    const { fake, client } = setup();
+    fake.forced.push(204);
+    expect(await client.list()).toEqual({ filters: [], unreadable: 0 });
+  });
+
   it("list: returns the person's own filters too, with keys this lane never writes kept", async () => {
     const { fake, client } = setup();
     fake.addForeign(

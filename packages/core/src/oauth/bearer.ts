@@ -37,6 +37,11 @@ export interface BearerCallerOptions<Op extends string> {
   readonly fetch?: typeof fetch;
   /** Called once per request, when the answer's headers are in (or when no answer came). */
   readonly onCall?: (call: BearerCall<Op>) => void;
+  /**
+   * Forgets a cached token the provider answered 401 for. With it, a 401 is asked once more with a renewed token: an access token
+   * can end before its expiry, and without this one 401 stopped the account until a restart (bug hunt 2026-12-13). A second 401 stands.
+   */
+  readonly dropAccessToken?: (token: string) => void;
 }
 
 export type BearerCaller<Op extends string> = (
@@ -58,7 +63,13 @@ export function createBearerCaller<Op extends string>(
   const doFetch = options.fetch ?? fetch;
   const { who, maxTokenChars } = options;
 
-  return async (op, what, request, maxBytes, signal) => {
+  const attempt = async (
+    op: Op,
+    what: string,
+    request: BearerRequest,
+    maxBytes: number,
+    signal: AbortSignal | undefined,
+  ): Promise<{ answer: BearerAnswer; token: string }> => {
     let accessToken: string;
     try {
       accessToken = await options.getAccessToken();
@@ -102,16 +113,28 @@ export function createBearerCaller<Op extends string>(
       });
       report(response.status);
       const text = await readBounded(response, what, maxBytes, who);
-      return {
+      const answer = {
         status: response.status,
         json: text === "" ? null : parseJson(text),
         retryAfter: response.headers.get("retry-after"),
       };
+      return { answer, token: accessToken };
     } catch (error) {
       if (error instanceof AdapterError) throw error;
       report(null);
       if (signal?.aborted === true && signal.reason instanceof AdapterError) throw signal.reason;
       throw new AdapterError("TRANSIENT", `${who} could not be reached (${what})`);
     }
+  };
+
+  return async (op, what, request, maxBytes, signal) => {
+    const first = await attempt(op, what, request, maxBytes, signal);
+    const drop = options.dropAccessToken;
+    // A 401 was not carried out (RFC 9110 §15.5.2), so asking again cannot do a write twice.
+    // Budget: at most 1 extra request and 1 token renewal per 401'd call; a second 401 stands and halts the account. Retries are
+    // not counted by Gmail's quota meter: at worst they double the units of the calls in flight when the token ended.
+    if (first.answer.status !== 401 || drop === undefined) return first.answer;
+    drop(first.token);
+    return (await attempt(op, what, request, maxBytes, signal)).answer;
   };
 }

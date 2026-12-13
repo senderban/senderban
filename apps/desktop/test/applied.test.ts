@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { NO_STARTTLS_MESSAGE } from "@senderban/core/node";
-import { appliedFor, laneViewOf, unsyncedReason } from "../src/applied.js";
+import { appliedFor, laneViewOf, stillCoveredNote, unsyncedReason } from "../src/applied.js";
 import type { LaneView } from "../src/applied.js";
 
 describe("unsyncedReason", () => {
@@ -26,6 +26,19 @@ const view = (over: Partial<LaneView> = {}): LaneView => ({
 });
 const junk = { value: VALUE, action: "junk", match: "exactAddress" } as const;
 const reject = { value: VALUE, action: "reject", match: "exactAddress" } as const;
+
+describe("stillCoveredNote", () => {
+  it("says nothing when no rule is left over the address", () => {
+    expect(stillCoveredNote(null)).toBe("");
+  });
+
+  it("names the domain rule and the folder it files into", () => {
+    expect(stillCoveredNote({ value: "news.example", action: "trash" })).toBe(
+      " Its mail still goes to Trash through the rule for news.example.",
+    );
+    expect(stillCoveredNote({ value: "news.example", action: "junk" })).toContain("to Junk");
+  });
+});
 
 describe("laneViewOf", () => {
   const input = {

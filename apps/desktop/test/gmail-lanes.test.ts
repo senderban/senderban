@@ -60,6 +60,26 @@ describe("createAccessTokenSource", () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
+  it("renews after a drop of the kept token, and leaves a newer token alone", async () => {
+    const c = clock();
+    const refresh = vi
+      .fn<(t: string) => Promise<{ accessToken: string; expiresInSeconds: number }>>()
+      .mockResolvedValueOnce({ accessToken: "ya29.first", expiresInSeconds: 3_599 })
+      .mockResolvedValue({ accessToken: "ya29.second", expiresInSeconds: 3_599 });
+    const token = createAccessTokenSource({
+      oauth: { refresh } as unknown as OAuthClient,
+      refreshToken: () => Promise.resolve("1//the-refresh-token"),
+      now: c.now,
+    });
+    expect(await token()).toBe("ya29.first");
+    token.drop("ya29.first");
+    expect(await token()).toBe("ya29.second");
+    // A late 401 for the old token must not throw away the renewed one.
+    token.drop("ya29.first");
+    expect(await token()).toBe("ya29.second");
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("does not keep a failure: the next call asks again, and every waiter of the failed renewal sees the failure", async () => {
     const c = clock();
     const refresh = vi
@@ -590,7 +610,8 @@ describe("createGmailLifecycle (removal and sign-out)", () => {
 
   it("answers unreachable, not filters-left, when Google refuses the sign-in (an ended access): a retry cannot fix it", async () => {
     const { fake, lifecycle, logs } = await rig();
-    fake.forcedFor.set("GET", [401]);
+    // Two: the first 401 is asked once more with a renewed token, the second stands.
+    fake.forcedFor.set("GET", [401, 401]);
     expect(await lifecycle.prepare("g1")).toBe("unreachable");
     expect(logs.find((l) => l.event === "gmail-uninstall-failed")?.fields).toEqual({
       account: "g1",

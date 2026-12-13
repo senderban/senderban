@@ -159,7 +159,14 @@ export class Notices {
       return;
     }
     this.#cards.set(card.key, card);
-    this.#open();
+    try {
+      this.#open();
+    } catch (error) {
+      // A window that could not be made would leave its card counted but never shown: every card goes to the Windows notification.
+      this.#handlers.onError("notice:open", error);
+      this.#fail("load");
+      return;
+    }
     this.#draw();
   }
 
@@ -248,13 +255,19 @@ export class Notices {
     win.on("closed", () => {
       if (this.#win === win) this.#fail("closed");
     });
+    this.#armReady(win);
+    win.loadFile(join(this.#assets, PAGE)).catch(() => {
+      if (this.#win === win) this.#fail("load");
+    });
+  }
+
+  /** The page must draw within NOTICE_READY_MS, a new window and a kept one alike: else its cards go to the Windows notification. */
+  #armReady(win: BrowserWindow): void {
+    if (this.#readyTimer !== null) return;
     this.#readyTimer = setTimeout(() => {
       this.#readyTimer = null;
       if (this.#win === win) this.#fail("timeout");
     }, NOTICE_READY_MS);
-    win.loadFile(join(this.#assets, PAGE)).catch(() => {
-      if (this.#win === win) this.#fail("load");
-    });
   }
 
   /** The window cannot show its cards: each card nobody has clicked goes to the Windows notification, and the window goes. */
@@ -301,6 +314,8 @@ export class Notices {
     if (win === null) return;
     this.#height = 0;
     this.#unhoverQuietly();
+    if (this.#readyTimer !== null) clearTimeout(this.#readyTimer);
+    this.#readyTimer = null;
     if (!win.isDestroyed()) win.hide();
     this.#stopLinger();
     this.#lingerTimer = setTimeout(() => {
@@ -313,6 +328,8 @@ export class Notices {
   #draw(): void {
     const win = this.#win;
     if (win === null || win.isDestroyed() || !this.#pageReady) return;
+    // A kept page that never answers would hold a new card unseen until quit (bug hunt 2026-12-13): the same deadline as a new one.
+    if ([...this.#cards.values()].some((card) => !card.started)) this.#armReady(win);
     win.webContents.send(VIEW_CHANNEL, {
       cards: [...this.#cards.values()].map((card) => ({
         key: card.key,

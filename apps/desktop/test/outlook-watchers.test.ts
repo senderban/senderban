@@ -55,11 +55,10 @@ function setup(
     logs.push({ event, fields });
   };
   const budgets = new GraphBudgets();
+  const refresh = vi.fn(() => Promise.resolve({ accessToken: "access", expiresInSeconds: 3_599 }));
   const { lanes } = buildMicrosoftLanes({
     accounts: [account],
-    oauth: {
-      refresh: () => Promise.resolve({ accessToken: "access", expiresInSeconds: 3_599 }),
-    } as unknown as MicrosoftOAuthClient,
+    oauth: { refresh } as unknown as MicrosoftOAuthClient,
     budgets,
     saveState: () => undefined,
     decrypt: () => Promise.resolve("refresh"),
@@ -87,7 +86,20 @@ function setup(
     random: () => 0,
     now: Date.now,
   });
-  return { inbox, answers, urls, fetch, store, logs, pending, shown, notices, watchers, lanes };
+  return {
+    inbox,
+    answers,
+    urls,
+    fetch,
+    refresh,
+    store,
+    logs,
+    pending,
+    shown,
+    notices,
+    watchers,
+    lanes,
+  };
 }
 
 async function started(t: ReturnType<typeof setup>) {
@@ -207,9 +219,18 @@ describe("createOutlookWatchers", () => {
     t.watchers.stop();
   });
 
-  it("tells the person when Microsoft refuses the sign-in, once, with what to do", async () => {
+  it("renews the token and keeps watching after one 401: an access token can end early", async () => {
     const t = setup();
     t.answers.push(new Response("{}", { status: 401 }));
+    await started(t);
+    expect(t.refresh).toHaveBeenCalledTimes(2);
+    expect(t.notices).toEqual([]);
+  });
+
+  it("tells the person when Microsoft refuses the sign-in, once, with what to do", async () => {
+    const t = setup();
+    // Two: the first 401 is asked once more with a renewed token, the second stands.
+    t.answers.push(new Response("{}", { status: 401 }), new Response("{}", { status: 401 }));
     await started(t);
     expect(t.notices).toEqual([
       {

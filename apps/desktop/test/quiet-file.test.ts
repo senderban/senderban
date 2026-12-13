@@ -1,9 +1,25 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QUIET_MAX } from "@senderban/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QuietStore } from "../src/quiet-file.js";
+
+// A read another program holds for a moment: the next `busy` reads of quiet.json fail with EBUSY, then the real file is read.
+const held = vi.hoisted(() => ({ busy: 0 }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    readFile: (...args: Parameters<typeof real.readFile>) => {
+      if (held.busy > 0) {
+        held.busy -= 1;
+        return Promise.reject(Object.assign(new Error("busy"), { code: "EBUSY" }));
+      }
+      return real.readFile(...args);
+    },
+  };
+});
 
 let dir: string;
 let path: string;
@@ -86,6 +102,45 @@ describe("QuietStore", () => {
       expect(readFileSync(`${path}.unreadable`, "utf8")).toBe(text);
     },
   );
+
+  it("reads a file held for a moment again, and keeps every entry", async () => {
+    writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
+    held.busy = 2;
+    const onUnreadable = vi.fn();
+    const store = new QuietStore(path, 1);
+    await store.load(onUnreadable);
+    expect(onUnreadable).not.toHaveBeenCalled();
+    expect([...store.entries]).toEqual(["kept.example"]);
+    expect(existsSync(`${path}.unreadable`)).toBe(false);
+  });
+
+  it.each(["{", '{"version":9}'])(
+    "does not write over a bad file (%s) it could not move aside",
+    async (bad) => {
+      writeFileSync(path, bad);
+      // A directory with a file in it under the set-aside name fails the rename.
+      mkdirSync(join(`${path}.unreadable`, "held"), { recursive: true });
+      const store = new QuietStore(path, 1);
+      await store.load(vi.fn());
+      await expect(store.add("new.example")).rejects.toThrow();
+      expect(readFileSync(path, "utf8")).toBe(bad);
+    },
+  );
+
+  it("keeps a file it could not open where it is, and reads it before the next click writes", async () => {
+    // A directory in its place fails the read with an error code (EISDIR), as a file another program holds does (EBUSY).
+    mkdirSync(path);
+    const onUnreadable = vi.fn();
+    const store = new QuietStore(path, 1);
+    await store.load(onUnreadable);
+    expect(onUnreadable).toHaveBeenCalledWith("locked");
+    expect(existsSync(`${path}.unreadable`)).toBe(false);
+    await expect(store.add("new.example")).rejects.toThrow();
+    rmSync(path, { recursive: true });
+    writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
+    expect(await store.add("new.example")).toBe(true);
+    expect([...store.entries]).toEqual(["kept.example", "new.example"]);
+  });
 });
 
 describe("QuietStore mailbox names (0.3)", () => {

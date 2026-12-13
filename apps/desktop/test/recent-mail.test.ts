@@ -104,6 +104,31 @@ describe("RecentMailService", () => {
     expect(view.problems).toEqual([]);
   });
 
+  it("keeps nothing of a read that lands after its account was removed", async () => {
+    let land: (mails: readonly RecentMail[]) => void = () => undefined;
+    const a = source(
+      "a",
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    const sources: RecentSource[] = [a];
+    const { service } = rig(sources);
+    const look = service.view();
+    await vi.waitFor(() => {
+      expect(a.reads).toBe(1);
+    });
+    service.forget("a");
+    land([mail("1", "x@one.example")]);
+    await look;
+    const again = source("a", () => Promise.resolve([]));
+    sources[0] = again;
+    const view = await service.view();
+    expect(again.reads).toBe(1);
+    expect(view.rows).toEqual([]);
+  });
+
   it("keeps what it read for RECENT_TTL_MS: a second look sends nothing", async () => {
     const a = source("a", () => Promise.resolve([mail("1", "x@one.example")]));
     const { service, clock } = rig([a]);
@@ -505,6 +530,17 @@ describe("RecentMailService", () => {
     const key = (await look).rows[0]?.key ?? "";
     expect(key).not.toBe("");
     expect(service.take(key)).toBeNull();
+  });
+
+  it("does not start the read of an account removed while it waited for a worker", async () => {
+    const gate = Promise.withResolvers<readonly RecentMail[]>();
+    const sources = Array.from({ length: 5 }, (_, i) => source(String(i), () => gate.promise));
+    const { service } = rig(sources);
+    const look = service.view();
+    service.forget("4");
+    gate.resolve([]);
+    await look;
+    expect(sources.map((s) => s.reads)).toEqual([1, 1, 1, 1, 0]);
   });
 
   it("drops an account that is gone", async () => {

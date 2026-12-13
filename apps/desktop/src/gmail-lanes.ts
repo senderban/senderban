@@ -40,19 +40,24 @@ export const ACCESS_TOKEN_RENEW_DEADLINE_MS = 15_000;
 /**
  * Hands out the access token of one Gmail account: kept in memory until shortly before it ends, renewed by ONE refresh
  * however many calls ask at once (a round makes a dozen), never written down. The refresh token is read (decrypted) for
- * each renewal only, so the plain value lives for the length of one request.
+ * each renewal only, so the plain value lives for the length of one request. `drop` forgets the kept token after the provider
+ * answered 401 for it, so the next ask renews; a token that is no longer the kept one (renewed meanwhile) is left alone.
  */
+export type AccessTokenSource = (() => Promise<string>) & {
+  readonly drop: (token: string) => void;
+};
+
 export function createAccessTokenSource(options: {
   readonly oauth: Pick<OAuthClient, "refresh">;
   readonly refreshToken: () => Promise<string>;
   readonly now?: () => number;
   readonly renewDeadlineMs?: number;
-}): () => Promise<string> {
+}): AccessTokenSource {
   const now = options.now ?? Date.now;
   const deadlineMs = options.renewDeadlineMs ?? ACCESS_TOKEN_RENEW_DEADLINE_MS;
   let cached: { readonly token: string; readonly until: number } | null = null;
   let renewing: Promise<string> | null = null;
-  return () => {
+  const get = (): Promise<string> => {
     if (cached !== null && now() < cached.until) return Promise.resolve(cached.token);
     renewing ??= (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +83,11 @@ export function createAccessTokenSource(options: {
     })();
     return renewing;
   };
+  return Object.assign(get, {
+    drop: (token: string): void => {
+      if (cached?.token === token) cached = null;
+    },
+  });
 }
 
 /** What the log calls an account: lowercase letters, digits and hyphens (the budget refuses anything else, so an address cannot get in). */
@@ -179,6 +189,7 @@ export function buildGmailLanes(deps: GmailLaneDeps): GmailLanes {
     });
     const clientOptions = {
       getAccessToken,
+      dropAccessToken: getAccessToken.drop,
       ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
       // Operation, HTTP status and duration only. A history poll that answered 200 is not written: it is one line a minute for each
       // account, which at 50 accounts rolls the 1 MiB log in under three hours; the hourly `gmail-heartbeat` counts those polls

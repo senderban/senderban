@@ -350,6 +350,8 @@ export class RecentMailService {
   readonly #inFlight = new Set<string>();
   /** Moves at `release` and `forget`: a look that began before does not hand its keys out after. */
   #generation = 0;
+  /** Accounts removed while the running round reads: theirs is neither started nor kept. Emptied when the round ends. */
+  readonly #gone = new Set<string>();
   /** The one timer that drops rows past RECENT_TTL_MS, set while any are held. */
   #sweep: ReturnType<typeof setTimeout> | null = null;
 
@@ -381,6 +383,7 @@ export class RecentMailService {
   /** The account is gone: what was read of it goes too. */
   forget(accountId: string): void {
     this.#generation += 1;
+    if (this.#reading !== null) this.#gone.add(accountId);
     this.#drop(accountId, true);
     this.#deps.announced.forget(accountId);
   }
@@ -468,7 +471,7 @@ export class RecentMailService {
           next += 1;
           if (source === undefined) return;
           try {
-            await this.#read(source);
+            if (!this.#gone.has(source.accountId)) await this.#read(source);
           } finally {
             this.#inFlight.delete(source.accountId);
           }
@@ -481,6 +484,7 @@ export class RecentMailService {
       await Promise.all([...byKind.values()].map(pool));
     } finally {
       this.#reading = null;
+      this.#gone.clear();
       // Rows that landed after their look ended get their timer too.
       this.#expire();
     }
@@ -499,6 +503,8 @@ export class RecentMailService {
       async (signal) => source.read(signal, held),
       RECENT_TIMEOUT_MS,
     );
+    // The account was removed meanwhile: its senders and subjects must not come back into memory.
+    if (this.#gone.has(source.accountId)) return;
     const previous = this.#cache.get(source.accountId);
     const at = this.#now();
     let entry: Cached;

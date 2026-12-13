@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   workArea: { x: 0, y: 0, width: 1920, height: 1032 },
   screen: new Map<string, (() => void)[]>(),
   load: (): Promise<void> => Promise.resolve(),
+  failCreate: false,
 }));
 
 // Just enough of Electron for Notices: windows that record what is sent to them and the listeners they got, one IPC table, a primary
@@ -36,6 +37,7 @@ vi.mock("electron", () => {
     readonly #closed: (() => void)[] = [];
     readonly webContents;
     constructor(options: Record<string, unknown>) {
+      if (state.failCreate) throw new Error("no window");
       const id = nextId++;
       const record: WindowRecord = {
         id,
@@ -381,6 +383,43 @@ describe("Notices window failures", () => {
       cards: 1,
       queued: 0,
     });
+  });
+
+  it("hands a card over when a kept page never answers for it, instead of holding it unseen", () => {
+    notices.show(mail(1));
+    drawn();
+    send({ type: "close", card: cards()[0]?.key });
+    expect(live()?.visible).toBe(false);
+    notices.show(mail(2));
+    vi.advanceTimersByTime(NOTICE_READY_MS - 1);
+    expect(fallback).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fallenBack()).toEqual([ID(2)]);
+    expect(log).toHaveBeenCalledWith("notice-failed", {
+      reason: "timeout",
+      ready: true,
+      cards: 1,
+      queued: 0,
+    });
+  });
+
+  it("does not time out a hidden page with no card", () => {
+    notices.show(mail(1));
+    // Ready but not yet drawn: the deadline runs, and the card is closed before it ends.
+    send({ type: "ready" });
+    send({ type: "close", card: cards()[0]?.key });
+    vi.advanceTimersByTime(NOTICE_READY_MS);
+    expect(log).not.toHaveBeenCalledWith("notice-failed", expect.anything());
+  });
+
+  it("hands the card over at once when the window cannot be made, and leaves no card counted", () => {
+    state.failCreate = true;
+    notices.show(mail(1));
+    state.failCreate = false;
+    expect(fallenBack()).toEqual([ID(1)]);
+    notices.show(mail(2));
+    drawn();
+    expect(cards()).toHaveLength(1);
   });
 
   it("does not time out a page that drew", () => {

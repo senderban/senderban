@@ -133,6 +133,7 @@ export function buildMicrosoftLanes(deps: MicrosoftLaneDeps): {
     });
     const client = createGraphClient({
       getAccessToken,
+      dropAccessToken: getAccessToken.drop,
       ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
       // Operation, HTTP status and duration only. A delta poll that answered 200 is not written: one line a minute for each account rolls the
       // 1 MiB log in about three hours at 50 accounts (performance review 2026-11-01 FLAG 1), and the hourly heartbeat counts those polls. Every other
