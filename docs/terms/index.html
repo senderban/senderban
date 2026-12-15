@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Terms of use - Senderban</title>
+    <meta
+      name="description"
+      content="The terms for using Senderban: a free, open-source Windows app under Apache-2.0 that writes block rules to your own mail accounts. No warranty, no Senderban server, your accounts stay yours."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://senderban.com/terms/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Senderban" />
+    <meta property="og:title" content="Terms of use - Senderban" />
+    <meta
+      property="og:description"
+      content="The terms for using Senderban: a free, open-source Windows app under Apache-2.0 that writes block rules to your own mail accounts. No warranty, no Senderban server, your accounts stay yours."
+    />
+    <meta property="og:url" content="https://senderban.com/terms/" />
+    <meta property="og:image" content="https://senderban.com/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Senderban: block a sender once, on every account, on the server where the provider allows it."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/assets/icon.png" type="image/png" />
+    <link rel="stylesheet" href="/assets/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/"
+          ><img src="/assets/icon.png" alt="" width="28" height="28" />Senderban</a
+        >
+        <nav aria-label="Main">
+          <a href="/#how">How it works</a>
+          <a href="/#providers">Providers</a>
+          <a href="/writing/">Writing</a>
+          <a href="/work/">Work</a>
+          <a class="keep" href="/engineering/">Engineering</a>
+          <a class="keep" href="https://github.com/senderban/senderban">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="wrap page-head">
+        <p class="eyebrow">Terms</p>
+        <h1>Terms of use</h1>
+        <p class="lead">
+          Senderban is free, open-source software that runs on your device. These are the terms for
+          using it.
+        </p>
+        <p class="policy-status">
+          <strong>Effective 15 December 2026.</strong> Senderban is an early-release Windows app (<a
+            href="/"
+            >senderban.com</a
+          >). These terms describe the code in
+          <a href="https://github.com/senderban/senderban">the public repository</a>, so you can
+          check every statement against it. What the app reads and stores is in the
+          <a href="/privacy/">privacy policy</a>.
+        </p>
+      </div>
+      <section class="policy">
+        <div class="wrap prose">
+          <h2>What Senderban is</h2>
+          <p>
+            Senderban is a desktop app. You tell it which senders to block; it writes that block as
+            a rule on the mail accounts you added, on the provider's server where the provider
+            allows it. It is not a mail client: it does not send mail and does not download message
+            bodies or attachments. It has no Senderban server and no account with us.
+          </p>
+          <h2>The licence</h2>
+          <p>
+            Senderban is licensed under the
+            <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License 2.0</a>. The
+            licence text is in the
+            <a href="https://github.com/senderban/senderban/blob/main/LICENSE">repository</a>
+            and governs your use, copying and changing of the software. Where these terms and the
+            licence differ on the software itself, the licence wins.
+          </p>
+          <h2>No warranty</h2>
+          <p>
+            As the licence says, the software is provided "as is", without warranties of any kind,
+            and the authors are not liable for damages from using it (Apache-2.0, sections 7 and 8).
+            Senderban is an early release. It has been measured against a small number of accounts
+            at a few providers, and other providers or account types may behave differently. Nothing
+            in these terms limits a right you have by law that cannot be limited by agreement.
+          </p>
+          <h2>What it does to your accounts</h2>
+          <ul>
+            <li>
+              <strong>It writes rules to your mailboxes.</strong> A block becomes a filter, rule or
+              blacklist entry at your provider, on every account you added where the provider takes
+              that kind of rule (Gmail takes single addresses, not whole domains). Where a provider
+              has no such mechanism (an Other IMAP mailbox), the app moves that sender's mail while
+              it runs instead.
+            </li>
+            <li>
+              <strong>Blocked mail leaves your inbox.</strong> Depending on the provider it goes to
+              Junk or Trash, as you chose (Gmail: Trash only). The one exception is Block at server
+              on MXroute, which you switch on yourself: the server then refuses the mail and keeps
+              no copy. You choose what to block; a wrong block can hide mail you wanted, so check
+              Junk and Trash if mail you expect is missing, and unblock the sender in Senderban.
+            </li>
+            <li>
+              <strong>Rules can outlive the app.</strong> They live on your provider's servers.
+              Unblock a sender in Senderban to remove its rule; a rule left behind stays until you
+              delete it at your provider.
+            </li>
+          </ul>
+          <h2>Your responsibilities</h2>
+          <ul>
+            <li>Add only mail accounts you own or are allowed to manage.</li>
+            <li>
+              Follow your mail provider's own terms (for example Google, Microsoft, Apple or your
+              IMAP host). Senderban signs in to them on your behalf, and their terms and limits
+              apply to that use.
+            </li>
+            <li>
+              Keep your device and your Windows account secure. Sign-in tokens and passwords are
+              stored on your device, encrypted with Windows' credential protection, as the privacy
+              policy describes.
+            </li>
+            <li>
+              Do not use Senderban to break the law or to interfere with other people's mail
+              accounts.
+            </li>
+          </ul>
+          <h2>Third-party services</h2>
+          <p>
+            Senderban talks directly from your device to your mail provider, and once a day, unless
+            you turn it off, to GitHub to learn whether a newer version exists (the Microsoft Store
+            version does not ask). We do not control those services and are not responsible for
+            them, for their outages or for changes they make. Gmail access follows the
+            <a href="https://developers.google.com/terms/api-services-user-data-policy"
+              >Google API Services User Data Policy</a
+            >, as the privacy policy states.
+          </p>
+          <h2>Support and availability</h2>
+          <p>
+            There is no service level and no guaranteed support. Questions and bug reports go
+            through <a href="https://github.com/senderban/senderban/issues">GitHub issues</a>,
+            answered when the maintainer can. The software may change or stop being developed.
+          </p>
+          <h2>Ending your use</h2>
+          <p>
+            You can stop at any time: unblock what you want to unblock, remove your accounts in
+            Senderban (it removes the rules it can reach and deletes the stored sign-in), then
+            uninstall the app. Microsoft keeps listing the access until you remove it in your
+            account settings; for Gmail, removing the account revokes Senderban's access at Google,
+            as the privacy policy explains. Deleting Senderban's folder under
+            <code>%APPDATA%</code> removes what it stored on your device.
+          </p>
+          <h2>Changes and contact</h2>
+          <p>
+            If these terms change, the new text is published here and every change is visible in the
+            <a href="https://github.com/senderban/senderban/commits/main/docs/terms">
+              public history</a
+            >. Questions: <a href="/contact/">contact</a>. Security reports: use private
+            vulnerability reporting on the repository, as described in its
+            <a href="https://github.com/senderban/senderban/blob/main/SECURITY.md"
+              >security policy</a
+            >.
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap">
+        <span
+          >Senderban · Apache-2.0 · <a href="/writing/">Writing</a> ·
+          <a href="/work/">Work with me</a></span
+        >
+        <span>
+          <a href="/privacy/">Privacy policy</a> ·
+          <a href="/terms/" aria-current="page">Terms of use</a> ·
+          <a href="https://github.com/senderban/senderban/security/policy">Security</a> ·
+          <a href="https://github.com/senderban/senderban/issues">Issues</a> ·
+          <a href="/contact/">Contact</a>
+        </span>
+      </div>
+    </footer>
+  </body>
+</html>
