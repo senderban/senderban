@@ -40,6 +40,7 @@
   --tint-card: rgb(255 255 255 / 0.55);
   --tint-active: rgb(255 255 255 / 0.72);
   --tint-hover: rgb(11 34 57 / 0.06);
+  --tint-ok: rgb(11 107 68 / 0.08);
   --field: rgb(255 255 255 / 0.86);
   --glass-edge: rgb(11 34 57 / 0.1);
   --glass-shine: rgb(255 255 255 / 0.85);
@@ -95,6 +96,7 @@
     --tint-card: rgb(255 255 255 / 0.045);
     --tint-active: rgb(255 255 255 / 0.1);
     --tint-hover: rgb(255 255 255 / 0.06);
+    --tint-ok: rgb(74 214 163 / 0.08);
     --field: rgb(4 16 30 / 0.55);
     --glass-edge: rgb(0 0 0 / 0.4);
     --glass-shine: rgb(255 255 255 / 0.12);

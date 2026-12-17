@@ -4,6 +4,42 @@ All notable changes are listed here, newest first. Versions follow Semantic Vers
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-17
+
+### Added
+
+- **You wrote to someone you blocked** (off until you turn it on: Senderban asks once at start, and Settings has the switch):
+  when you write to a blocked address in **To**, Senderban unblocks it and a card offers **Undo**, which keeps it blocked
+  for good. An address only in Cc or Bcc, a blocked domain (**Trust**, with a second click that names the domain block it
+  takes off), more than 10 unblocks in a day, or a moment when the card cannot be shown all ask instead. Senderban reads
+  the recipients and send time of new mail in Sent on your device (nothing sent before you turned it on, no subject or
+  body), and reads nothing while nothing is blocked. Outlook cannot tell an auto-reply apart (Microsoft Graph does not
+  return `Auto-Submitted`), so an auto-reply there may unblock an address (Undo blocks it again). With the **Windows**
+  notification style, or while the window is closed, the notice has no buttons: it says where to unblock or trust.
+- **Trust**: a trusted sender or domain cannot be blocked. Trust it from a Recent mail row or a notification card, or type it on
+  the Trusted senders page, or press **Trust** on a Blocked senders row; its block entries are taken off. When a wider domain
+  block is among them, Senderban asks first.
+- **Whole domain**: block every sender at a domain from the notification card, a Recent mail row or the toast's **Domain**
+  button, with a second click to confirm. On an MXroute mailbox **Block** refuses `*@domain` at the server. On Gmail only
+  the clicked sender is blocked (a Gmail filter takes single addresses). Shared mail providers and your own domains are
+  never offered.
+- Recent mail marks a blocked sender with **Blocked** (or **Blocked · not confirmed yet** while no round has confirmed it on
+  that mailbox) and offers **Unblock** and **Trust** on it. The list no longer moves under the pointer: new mail waits until
+  the pointer leaves the list.
+- Removing the trust or the mute of a whole domain from a Recent mail row asks first, naming every domain it takes off. The
+  Trusted and Muted senders pages remove the entry you pick, without asking.
+- If trusted.json cannot be read (another program holds it), nothing is blocked until it can be, and Senderban says so.
+- Recent mail has a search box: it narrows the listed mail by sender, subject or mailbox. It searches the listed mail only
+  (the newest of each mailbox) and reads nothing more from the server.
+- **Star on GitHub** and **Rate on Windows** in the menu, under Sponsor. The Sponsor heart is now red.
+
+### Fixed
+
+- A new mail that came while Windows said you should not be interrupted (a screen snip being taken, a full-screen app,
+  presentation, a locked screen) never popped up: it went to a Windows notification that Windows also kept off the
+  screen. It now waits and pops up in the Senderban window as soon as Windows allows it, for up to 10 minutes; after that
+  it goes to Notification Center as before. The log names the program that was in front (its file name only).
+
 ## [0.4.1] - 2026-12-13
 
 ### Fixed

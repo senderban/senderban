@@ -1,6 +1,10 @@
 import { ImapFlow } from "imapflow";
 import type { FetchMessageObject } from "imapflow";
 import { UID_MAX } from "../imap-clean/session.js";
+import type { SentMail } from "../sent/match.js";
+import { SENT_MAILS_PER_TICK } from "../sent/match.js";
+import { SENT_HEADER_FIELDS, SENT_SCAN_FACTOR, sentMails, sentStatusOf } from "./imapflow-sent.js";
+import type { SentFolderCache } from "./imapflow-sent.js";
 import type { IncomingRow, MailboxSession, RecentRow } from "./watcher.js";
 import {
   FETCH_LIMIT,
@@ -150,6 +154,11 @@ export interface ImapConnection {
    * every attempt, so one connector (and its refusal counter) can live as long as the account.
    */
   readonly password: string | (() => Promise<string>);
+  /**
+   * The folder this connection opens instead of INBOX: the Sent folder, for the sent-mail reader's short-lived second connection
+   * (the path `sentStatus` found). Absent: INBOX.
+   */
+  readonly mailbox?: string;
   /** Opens INBOX read-write, for moving mail out of it (`imap-clean`). Absent: EXAMINE, which cannot change anything. */
   readonly writable?: boolean;
   /** Extra trust for a local test server. Absent everywhere else: the system's roots verify the name. */
@@ -264,7 +273,9 @@ export function imapflowConnector(
     try {
       await client.connect();
       signal?.throwIfAborted();
-      const mailbox = await client.mailboxOpen("INBOX", { readOnly: config.writable !== true });
+      const mailbox = await client.mailboxOpen(config.mailbox ?? "INBOX", {
+        readOnly: config.writable !== true,
+      });
       signal?.throwIfAborted();
       // Without UIDNEXT the cursor would be NaN and every reconnect would fail the same way.
       if (
@@ -275,6 +286,7 @@ export function imapflowConnector(
         throw new FatalWatchError("server did not report UIDNEXT");
       }
       const openUidNext = mailbox.uidNext;
+      const sentFolder: SentFolderCache = { path: undefined };
       temporaryRefusals = 0;
       onOpen?.(client, hooks);
 
@@ -339,6 +351,26 @@ export function imapflowConnector(
             signal?.removeEventListener("abort", onAbort);
             hooks.reading.old -= 1;
           }
+        },
+        sentStatus() {
+          // STATUS names another folder and selects nothing, so the INBOX and its IDLE stay as they are.
+          return sentStatusOf(client, sentFolder);
+        },
+        readSentSince(uid: number): Promise<SentMail[]> {
+          return keepNewest(
+            sentMails(
+              client.fetch(
+                `${String(uid + 1)}:*`,
+                { uid: true, internalDate: true, headers: [...SENT_HEADER_FIELDS] },
+                { uid: true },
+              ),
+              uid,
+            ),
+            SENT_MAILS_PER_TICK,
+            SENT_MAILS_PER_TICK * SENT_SCAN_FACTOR,
+          ).catch((error: unknown) => {
+            throw error instanceof Error ? fromMail(error) : error;
+          });
         },
         onExists(listener) {
           existsListener = listener;

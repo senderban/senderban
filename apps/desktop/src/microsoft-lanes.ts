@@ -20,6 +20,7 @@ import type {
   GraphBudgets,
   GraphCall,
   GraphMailClient,
+  GraphSentClient,
   GraphRecentClient,
   MicrosoftOAuthClient,
   OpaqueState,
@@ -39,6 +40,8 @@ export interface MicrosoftLane {
   readonly mail: GraphMailClient;
   /** The Recent mail view's reader: the same client, paid on the account's own `recent` line. */
   readonly recent: GraphRecentClient;
+  /** The Sent Items reader ("you wrote to someone you blocked"): paid on the account's own `sent` line. */
+  readonly sent: GraphSentClient;
 }
 
 export interface MicrosoftLaneDeps {
@@ -158,6 +161,7 @@ export function buildMicrosoftLanes(deps: MicrosoftLaneDeps): {
       email,
       mail: deps.budgets.wrapMail(client, budget),
       recent: deps.budgets.wrapRecent(client, budget),
+      sent: deps.budgets.wrapSent(client, budget),
       adapter: new GraphAdapter({
         accountId: laneId,
         client: budgeted,

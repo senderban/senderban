@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { AdapterError } from "../adapter.js";
+import { validateDomain } from "../address.js";
+import { isNotOffered } from "../freemail.js";
 
 /**
  * MXroute REST API, spam blacklist (https://api.mxroute.com/openapi.yaml, read 2026-10-25; measured live the
@@ -49,8 +51,8 @@ export interface MxrouteClient {
   domains(signal?: AbortSignal): Promise<readonly string[]>;
   /** Every blacklist entry of the domain. */
   list(domain: string, signal?: AbortSignal): Promise<readonly string[]>;
-  /** Adds one entry; an entry that is already there counts as added (409). */
-  add(domain: string, entry: string, signal?: AbortSignal): Promise<void>;
+  /** Adds one entry; "existing" when it was already there (409). */
+  add(domain: string, entry: string, signal?: AbortSignal): Promise<"added" | "existing">;
   /** Removes one entry; an entry that is already gone counts as removed (404). */
   remove(domain: string, entry: string, signal?: AbortSignal): Promise<void>;
 }
@@ -115,10 +117,32 @@ async function readBounded(response: Response): Promise<string> {
 
 /** `.` and `..` match the pattern but would be resolved as path segments by the URL: never valid entries. */
 const isDotSegment = (entry: string): boolean => entry === "." || entry === "..";
-/** `*` is a wildcard on the blacklist (`*@163.com` is a real entry of the person's): this client never writes or deletes one. */
+/** `*` is a wildcard on the blacklist: the one form this client writes is `*@domain` (domainBlacklistEntry). */
 const isWildcard = (entry: string): boolean => entry.includes("*");
-/** `@163.com` blocks a whole domain: only the person writes those; this client handles single addresses. */
+/** `@163.com` also blocks a whole domain: a form only the person writes; this client never writes or deletes it. */
 const isDomainWide = (entry: string): boolean => entry.startsWith("@");
+
+const DOMAIN_PREFIX = "*@";
+
+/** A whole domain as this client writes it (measured live 2026-12-14: the mail is stopped; subdomains are not measured). */
+export function domainBlacklistEntry(domain: string): string {
+  return `${DOMAIN_PREFIX}${domain}`;
+}
+
+/** True when the domain may be refused as a whole: never a free-mail domain or a public suffix. */
+export function canRefuseDomainAtServer(domain: string): boolean {
+  return (
+    validateDomain(domain) === null &&
+    !isNotOffered(domain) &&
+    BLACKLIST_ENTRY.test(domainBlacklistEntry(domain))
+  );
+}
+
+/** What `add` and `remove` send: one address, or `*@domain` for a domain that may be refused. */
+const isWritable = (entry: string): boolean =>
+  entry.startsWith(DOMAIN_PREFIX)
+    ? canRefuseDomainAtServer(entry.slice(DOMAIN_PREFIX.length))
+    : canRefuseAtServer(entry);
 
 /**
  * True when the client would write this address to the blacklist as a single entry. One predicate for the
@@ -224,13 +248,7 @@ export function createMxrouteClient(options: MxrouteClientOptions): MxrouteClien
     domains: (signal) => readList("/domains", "domains", signal),
     list: (domain, signal) => readList(base(domain), "list", signal),
     async add(domain, entry, signal) {
-      if (
-        !BLACKLIST_ENTRY.test(entry) ||
-        isDotSegment(entry) ||
-        isWildcard(entry) ||
-        isDomainWide(entry)
-      )
-        throw new AdapterError("REJECTED", "entry is not valid for MXroute");
+      if (!isWritable(entry)) throw new AdapterError("REJECTED", "entry is not valid for MXroute");
       const { status, response } = await call(
         "POST",
         base(domain),
@@ -239,18 +257,13 @@ export function createMxrouteClient(options: MxrouteClientOptions): MxrouteClien
         JSON.stringify({ entry }),
       );
       await response.body?.cancel();
-      if (status === 201 || status === 409) return;
+      if (status === 201) return "added";
+      if (status === 409) return "existing";
       if (status === 400 || status === 422) throw new EntryRefusedError();
       throw failure(status, "add");
     },
     async remove(domain, entry, signal) {
-      if (
-        !BLACKLIST_ENTRY.test(entry) ||
-        isDotSegment(entry) ||
-        isWildcard(entry) ||
-        isDomainWide(entry)
-      )
-        throw new AdapterError("REJECTED", "entry is not valid for MXroute");
+      if (!isWritable(entry)) throw new AdapterError("REJECTED", "entry is not valid for MXroute");
       const { status, response } = await call(
         "DELETE",
         `${base(domain)}/${encodeURIComponent(entry)}`,

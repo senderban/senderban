@@ -1,5 +1,7 @@
 import type { AdapterErrorCode } from "../adapter.js";
 import type { Gate } from "../gate.js";
+import { SentTicker } from "../sent/ticker.js";
+import type { SentTickerOptions } from "../sent/ticker.js";
 import { PollLoop } from "../watcher/poll-loop.js";
 import type { PollBackoffDetail, PollContext, PollState } from "../watcher/poll-loop.js";
 import { DEFAULT_MAX_PER_DRAIN } from "../watcher/watcher.js";
@@ -105,6 +107,11 @@ export interface OutlookWatcherOptions {
   /** Shared by every Outlook watcher of the device; bounds simultaneous polls. Unlimited when absent. */
   readonly gate?: Gate;
   readonly maxPerDrain?: number;
+  /**
+   * The Sent reader ("you wrote to someone you blocked", .task/sent-unblock.md S5e): read on every fifth poll, inside the poll's own
+   * turn and deadline. Its failure never fails the poll. Absent: Sent is not read.
+   */
+  readonly sent?: Pick<SentTickerOptions, "read" | "onReport" | "every">;
   /** Injectable for tests; returns [0, 1). */
   readonly random?: () => number;
   readonly now?: () => number;
@@ -128,6 +135,7 @@ export class OutlookWatcher {
   readonly #maxPerDrain: number;
   readonly #now: () => number;
   readonly #loop: PollLoop<PollSummary>;
+  readonly #sent: SentTicker | null;
   #consumerErrors = 0;
   readonly #announced = new Set<string>();
 
@@ -138,6 +146,13 @@ export class OutlookWatcher {
       Math.max(1, Math.floor(options.maxPerDrain ?? DEFAULT_MAX_PER_DRAIN)),
     );
     this.#now = options.now ?? Date.now;
+    this.#sent =
+      options.sent === undefined
+        ? null
+        : new SentTicker({
+            ...options.sent,
+            ...(options.now === undefined ? {} : { now: options.now }),
+          });
     this.#loop = new PollLoop<PollSummary>({
       timing: {
         poll: OUTLOOK_POLL,
@@ -280,6 +295,14 @@ export class OutlookWatcher {
   }
 
   async #pollOnce(context: PollContext): Promise<PollSummary> {
+    const startedAt = this.#now();
+    const summary = await this.#pollInbox(context);
+    // After the Inbox poll, and only when it did not throw: a poll that backs off does not add a Sent read to the retry.
+    if (this.#sent !== null && context.alive()) await this.#sent.turn(context.signal, startedAt);
+    return summary;
+  }
+
+  async #pollInbox(context: PollContext): Promise<PollSummary> {
     const { accountId, cursors } = this.#options;
     const nowMs = this.#now();
     const stored = cursors.get(accountId);

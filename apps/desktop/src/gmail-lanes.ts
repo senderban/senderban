@@ -4,6 +4,7 @@ import {
   GmailAdapter,
   createGmailClient,
   createGmailMailClient,
+  createGmailSentClient,
   gmailLaneId,
   gmailStateHoldsFilters,
   isGmailMirrorable,
@@ -16,6 +17,7 @@ import type {
   GmailBudgets,
   GmailLogEvent,
   GmailMailClient,
+  GmailSentClient,
   GmailRecentReader,
   GoogleCall,
   OAuthClient,
@@ -109,6 +111,8 @@ export interface GmailLane {
   readonly mail: GmailMailClient;
   /** The Recent mail view's reader: the same client, paid on the account's own `recent` line. */
   readonly recent: GmailRecentReader;
+  /** The Sent folder's reader ("you wrote to someone you blocked"): paid on the account's own `sent` line. */
+  readonly sent: GmailSentClient;
 }
 
 export interface GmailLaneDeps {
@@ -220,6 +224,14 @@ export function buildGmailLanes(deps: GmailLaneDeps): GmailLanes {
         if (call.status !== 200) deps.log("gmail-http", { account: tag, ...call });
       },
     });
+    // The Sent reader: a list and the headers To, Cc, Bcc and Auto-Submitted; only a failed request is written (the reader's report
+    // and the `sent-heartbeat` line carry the rest).
+    const sentClient = createGmailSentClient({
+      ...clientOptions,
+      onCall: (call: GoogleCall) => {
+        if (call.status !== 200) deps.log("gmail-http", { account: tag, ...call });
+      },
+    });
     lanes.push({
       laneId,
       accountId: account.id,
@@ -227,6 +239,7 @@ export function buildGmailLanes(deps: GmailLaneDeps): GmailLanes {
       // Reading new mail, paid on the account's own poll and read lines (the same counters object as the filter lane).
       mail: deps.budgets.wrapMail(mailClient, wrapOptions),
       recent: deps.budgets.wrapRecent(recentClient, wrapOptions),
+      sent: deps.budgets.wrapSent(sentClient, wrapOptions),
       adapter: new GmailAdapter({
         accountId: laneId,
         client: budgeted,
@@ -258,6 +271,29 @@ export function gmailCover(
 /** A whole domain cannot reach Gmail: the same for every domain block, and the list's Gmail column shows it. */
 export const GMAIL_SINGLE_ONLY =
   " Not blocked on Gmail: a Gmail filter takes single addresses only.";
+/** The same where the clicked sender was listed for Gmail beside the domain (blockPending). */
+export const GMAIL_SENDER_ONLY =
+  " On Gmail only this sender is blocked, and its mail goes to Trash: a Gmail filter takes single addresses only.";
+
+/**
+ * How many listed addresses under each domain a Gmail account holds a filter for, the domain itself and every parent counted: the
+ * "Blocked senders" page says so on a domain row. One pass over the list, not one per domain row.
+ */
+export function gmailSendersByDomain(
+  list: Blocklist,
+  isOwn?: (address: string) => boolean,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of list) {
+    if (entry.match !== "exactAddress" || gmailCover(entry, isOwn) === "no") continue;
+    let domain = entry.value.slice(entry.value.lastIndexOf("@") + 1);
+    while (domain.includes(".")) {
+      counts.set(domain, (counts.get(domain) ?? 0) + 1);
+      domain = domain.slice(domain.indexOf(".") + 1);
+    }
+  }
+  return counts;
+}
 
 /**
  * A block's result with the notes on places it did not reach (ADR 0009 point 6, amended 2026-12-01). `notes` are the misses

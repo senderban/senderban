@@ -67,6 +67,7 @@ let saveSpamFilter: Mock<(accountId: string, filter: unknown) => Promise<string>
 let openHelp: Mock<(target: string) => Promise<void>>;
 let saveLoginItem: Mock<(on: boolean) => void>;
 let recent: Mock<(refresh: boolean) => Promise<unknown>>;
+let trustedAdd: Mock<(typed: string) => Promise<unknown>>;
 let recentAct: Mock<(key: string, act: string, scope: string) => Promise<unknown>>;
 let recentClosed: Mock<() => void>;
 let page: InstanceType<typeof ManageWindow>;
@@ -86,6 +87,7 @@ beforeEach(() => {
   saveLoginItem = vi.fn();
   recent = vi.fn(() => Promise.resolve({ starting: false, rows: [], problems: [] }));
   recentClosed = vi.fn();
+  trustedAdd = vi.fn(() => Promise.resolve({ tone: "ok", text: "Trusted." }));
   recentAct = vi.fn(() => Promise.resolve({ tone: "ok", text: "Done." }));
   list = vi.fn(() => []);
   unblock = vi.fn(() => Promise.resolve({ tone: "ok", text: "Unblocked." }));
@@ -109,6 +111,7 @@ beforeEach(() => {
     mxrouteEnable: () => Promise.resolve("saved"),
     recent,
     recentAct,
+    trustedAdd,
     recentClosed,
     onError,
   } as never);
@@ -567,7 +570,14 @@ describe("manage:recent-act", () => {
     ).toBeNull();
     gate.resolve({ tone: "ok", text: "Muted." });
     expect(await first).toEqual({ tone: "ok", text: "Muted." });
-    expect(recentAct).toHaveBeenCalledExactlyOnceWith(ID, "mute", "domain");
+    expect(recentAct).toHaveBeenCalledExactlyOnceWith(
+      ID,
+      "mute",
+      "domain",
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function),
+    );
   });
 
   it("ignores a click on another row while one runs, and takes the next once it ended", async () => {
@@ -585,8 +595,8 @@ describe("manage:recent-act", () => {
       await call("manage:recent-act", trusted, { key: other, act: "junk", scope: "address" }),
     ).not.toBeNull();
     expect(recentAct.mock.calls).toEqual([
-      [ID, "trash", "address"],
-      [other, "junk", "address"],
+      [ID, "trash", "address", expect.any(Function), expect.any(Function), expect.any(Function)],
+      [other, "junk", "address", expect.any(Function), expect.any(Function), expect.any(Function)],
     ]);
   });
 
@@ -613,5 +623,29 @@ describe("showRecent", () => {
     page.showRecent();
     expect(sent).toContain("manage:show-view");
     expect(await call("manage:init", trusted)).toMatchObject({ view: null });
+  });
+});
+
+describe("manage:trusted-add", () => {
+  it("passes a typed line within its bounds to the handler", async () => {
+    expect(await call("manage:trusted-add", trusted, "@shop.example")).toEqual({
+      tone: "ok",
+      text: "Trusted.",
+    });
+    expect(trustedAdd.mock.calls[0]?.[0]).toBe("@shop.example");
+  });
+
+  it.each([null, 7, "ab", "a".repeat(257), { value: "shop.example" }])(
+    "refuses %j before the handler",
+    async (payload) => {
+      expect(await call("manage:trusted-add", trusted, payload)).toMatchObject({ tone: "warn" });
+      expect(trustedAdd).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers nothing to another window", async () => {
+    const other = { ...trusted, sender: { id: 8 } };
+    expect(await call("manage:trusted-add", other, "shop.example")).toBeNull();
+    expect(trustedAdd).not.toHaveBeenCalled();
   });
 });

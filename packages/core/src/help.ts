@@ -13,6 +13,8 @@ export const HELP_TARGETS = [
   "releases",
   "website",
   "sponsor",
+  "star",
+  "review",
   "startup",
   "logs",
 ] as const;
@@ -25,6 +27,11 @@ export const HELP_LINKS: Readonly<Record<Exclude<HelpTarget, "logs">, string>> =
   releases: "https://github.com/senderban/senderban/releases",
   website: "https://senderban.com/",
   sponsor: "https://github.com/sponsors/AlimKose",
+  // The repository page, where the Star button is: GitHub has no address that stars by itself.
+  star: "https://github.com/senderban/senderban",
+  // The Store's rating dialog for the published product (learn.microsoft.com, "Launch the Microsoft Store app",
+  // `ms-windows-store://review/?ProductId=`, read 2026-12-13).
+  review: "ms-windows-store://review/?ProductId=9P73H1CNW9ZP",
   // Windows Settings > Apps > Startup (learn.microsoft.com, "Launch Windows Settings", `ms-settings:startupapps`, read 2026-11-22). The
   // one target that is not a web page: a Store install starts at sign-in through its manifest, and Windows owns that switch.
   startup: "ms-settings:startupapps",

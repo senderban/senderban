@@ -25,6 +25,8 @@ const els = {
   notice: $("notice"),
   navHome: $("nav-home"),
   navSponsor: $("nav-sponsor"),
+  navStar: $("nav-star"),
+  navReview: $("nav-review"),
   homeBody: $("home-body"),
   homeBlockedLabel: $("home-blocked-label"),
   homeBlockedNum: $("home-blocked-num"),
@@ -50,6 +52,7 @@ const els = {
   navBlocked: $("nav-blocked"),
   navAccounts: $("nav-accounts"),
   navQuiet: $("nav-quiet"),
+  navTrusted: $("nav-trusted"),
   navSettings: $("nav-settings"),
   navHelp: $("nav-help"),
   navHelpCount: $("nav-help-count"),
@@ -100,7 +103,9 @@ const TABS = [
   {
     id: "not",
     label: "Needs a look",
-    holds: (e) => e.applied !== "yes" || e.gmail === "no" || e.outlook === "no",
+    // A domain is never on Gmail as a whole: nothing there for the person to look at.
+    holds: (e) =>
+      e.applied !== "yes" || (e.gmail === "no" && e.match === "exactAddress") || e.outlook === "no",
   },
 ];
 
@@ -123,6 +128,7 @@ const VIEW_TITLE = {
   accounts: "Accounts",
   add: "Add mailbox",
   quiet: "Muted senders",
+  trusted: "Trusted senders",
   settings: "Settings",
   help: "Help",
 };
@@ -274,9 +280,11 @@ const DATE = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "short",
   year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
 });
 
-/** One quiet line: the mailbox the block came from (entries before 0.3 have none), where the mail goes, the date. */
+/** One quiet line: the mailbox the block came from (entries before 0.3 have none), where the mail goes, the date and time (to tell a mail that came before the block from one that came after). */
 function rowLine(entry, withSource) {
   const words = [];
   const scope = MATCH_WORD[entry.match];
@@ -286,22 +294,33 @@ function rowLine(entry, withSource) {
     words.push(entry.atServer ? AT_SERVER_WORD : (ACTION_WORD[entry.action] ?? entry.action));
     // A Gmail filter can only trash: say where a Junk entry goes there.
     if (entry.gmail === "trash" && entry.action !== "trash") words.push("Gmail: Trash");
+    // A Gmail filter takes single addresses, so a domain row says how many of its senders Gmail holds. The home card has no room.
+    if (withSource && entry.gmail === "no" && entry.match !== "exactAddress") {
+      const count = entry.gmailSenders ?? 0;
+      if (count === 0) words.push("Not on Gmail");
+      else words.push(`Gmail: ${count === 1 ? "1 address" : `${count} addresses`} only`);
+    }
   }
   words.push(DATE.format(new Date(entry.createdAt)));
   const line = document.createElement("div");
   line.className = "meta line";
   const rest = document.createElement("span");
-  rest.className = "facts";
-  rest.textContent = words.join(" · ");
-  if (withSource && entry.source !== undefined) {
-    const from = document.createElement("span");
-    from.className = "source";
-    from.textContent = `from ${entry.source}`;
-    rest.textContent = ` · ${rest.textContent}`;
-    line.append(from);
+  if (withSource) {
+    // Blocked senders: each fact is one unit, so a narrow window breaks the line between facts, never inside one or over the buttons.
+    rest.className = "facts wrap";
+    words.forEach((w, i) => {
+      if (i > 0) rest.append(" · ");
+      const fact = document.createElement("span");
+      fact.className = "fact";
+      fact.textContent = w;
+      rest.append(fact);
+    });
+  } else {
+    rest.className = "facts";
+    rest.textContent = words.join(" · ");
   }
   line.append(rest);
-  line.title = line.textContent;
+  line.title = words.join(" · ");
   return line;
 }
 
@@ -310,7 +329,8 @@ function rowPills(entry) {
   if (entry.own === true) return [pill(...OWN_PILL)];
   const pills = [];
   if (entry.action === "reject" && !entry.atServer) pills.push(pill(...REJECT_PILL));
-  const gmail = GMAIL_PILL[entry.gmail];
+  // A domain is never on Gmail as a whole: that is said in the row's words (rowLine), not as a warning.
+  const gmail = entry.match === "exactAddress" ? GMAIL_PILL[entry.gmail] : undefined;
   if (gmail !== undefined) pills.push(pill(...gmail));
   const outlook = OUTLOOK_PILL[entry.outlook];
   if (outlook !== undefined) pills.push(pill(...outlook));
@@ -320,29 +340,66 @@ function rowPills(entry) {
 
 function row(entry, { unblockButton = true, source = true } = {}) {
   const li = document.createElement("li");
+  li.dataset.id = entry.id;
 
   const what = document.createElement("div");
   what.className = "what";
-  what.append(senderValue(entry.value), rowLine(entry, source));
-  li.append(what);
   const pills = rowPills(entry);
-  if (pills.length > 0) {
-    const flags = document.createElement("div");
-    flags.className = "flags";
-    flags.append(...pills);
-    li.append(flags);
+  const flags = document.createElement("div");
+  flags.className = "flags";
+  flags.append(...pills);
+  if (source) {
+    // Blocked senders: the blocked address at the left of the top line, the mailbox the mail came from at its right edge, so a
+    // narrow window never squeezes it out; the facts under the address, the flags at the right of that line. Every row has the same
+    // two edges, flags or not.
+    const top = document.createElement("div");
+    top.className = "row-top";
+    top.append(senderValue(entry.value));
+    if (entry.source !== undefined) {
+      const from = document.createElement("span");
+      from.className = "meta row-from";
+      from.textContent = `from ${entry.source}`;
+      from.title = entry.source;
+      top.append(from);
+    }
+    const sub = document.createElement("div");
+    sub.className = "row-sub";
+    sub.append(rowLine(entry, true));
+    if (pills.length > 0) sub.append(flags);
+    what.append(top, sub);
+    li.append(what);
+  } else {
+    what.append(senderValue(entry.value), rowLine(entry, false));
+    li.append(what);
+    if (pills.length > 0) li.append(flags);
   }
   if (!unblockButton) return li;
+
+  // Unblock, then Trust, as on a Recent row; the two stay together at the right edge when the row wraps. Trust takes the entry off and
+  // keeps it off.
+  const actions = document.createElement("div");
+  actions.className = "row-actions";
+  const trustButton = document.createElement("button");
+  trustButton.type = "button";
+  trustButton.className = "small";
+  trustButton.dataset.act = "trust";
+  trustButton.textContent = "Trust";
+  trustButton.title = "Unblock, and never block it again";
+  trustButton.setAttribute("aria-label", `Trust ${entry.value}`);
+  trustButton.disabled = busy;
+  trustButton.addEventListener("click", () => void trust(entry));
 
   const button = document.createElement("button");
   button.type = "button";
   button.className = "small";
+  button.dataset.act = "unblock";
   button.textContent = "Unblock";
   button.setAttribute("aria-label", `Unblock ${entry.value}`);
   button.disabled = busy;
   button.addEventListener("click", () => void unblock(entry));
 
-  li.append(button);
+  actions.append(button, trustButton);
+  li.append(actions);
   return li;
 }
 
@@ -371,7 +428,17 @@ function render() {
   const matching = found.filter(holds);
   const shown = matching.slice(0, VISIBLE_MAX);
 
+  // The focused button stays on its own row's button through a redraw (a read from main's change event too, not only this call): the row
+  // is found by its entry id. A row that left takes the focus to the title, not to the next row's button: Enter there would act on
+  // another sender.
+  const focused = els.list.contains(document.activeElement) ? document.activeElement : null;
+  const keep =
+    focused === null ? null : { id: focused.closest("li")?.dataset.id, act: focused.dataset.act };
   els.list.replaceChildren(...shown.map(row));
+  if (keep !== null) {
+    const same = [...els.list.children].find((li) => li.dataset.id === keep.id);
+    (same?.querySelector(`button[data-act="${keep.act}"]`) ?? els.title).focus();
+  }
   for (const t of tabButtons) {
     t.button.textContent = `${t.label} ${String(found.filter(t.holds).length)}`;
     t.button.setAttribute("aria-pressed", String(t.id === tab));
@@ -714,6 +781,7 @@ function showView(name, { keepNotice = false, focusTitle = false } = {}) {
   els.navBlocked.toggleAttribute("aria-current", false);
   els.navAccounts.toggleAttribute("aria-current", false);
   els.navQuiet.toggleAttribute("aria-current", false);
+  els.navTrusted.toggleAttribute("aria-current", false);
   els.navSettings.toggleAttribute("aria-current", false);
   els.navHelp.toggleAttribute("aria-current", false);
   const current =
@@ -722,6 +790,7 @@ function showView(name, { keepNotice = false, focusTitle = false } = {}) {
       recent: els.navRecent,
       blocked: els.navBlocked,
       quiet: els.navQuiet,
+      trusted: els.navTrusted,
       settings: els.navSettings,
       help: els.navHelp,
     }[name] ?? els.navAccounts;
@@ -865,6 +934,25 @@ async function unblock(entry) {
   else setStatus(result.tone, result.text);
 }
 
+// Trust a blocked sender from its row (ADR 0022): the same step as Trust on a notification or in Recent mail. Main asks first when a wider
+// domain block is among the entries. It tells the page once, after the entries are off (`manage:changed`), and that one read draws the
+// list without the row: no read of its own here, which would cost the list a second time. The row is not redrawn while the step runs,
+// so the focused button stays where it is; the focus goes to the same place in the list after the redraw.
+async function trust(entry) {
+  if (busy) return;
+  busy = true;
+  setStatus("working", `Trusting ${entry.value}…`);
+  for (const button of els.list.querySelectorAll("button"))
+    button.setAttribute("aria-disabled", "true");
+  const reply = await api.trustedAdd(entry.value).catch(() => null);
+  busy = false;
+  if (reply === null) setStatus("error", "Could not trust it.");
+  else setStatus(reply.tone, reply.text);
+  // The row is still listed and the change event's read has not come: that read draws it away (and would find the buttons enabled
+  // again), so a draw here would only bring the trusted row back for a moment with a live Unblock.
+  if (reply === null || reply.tone !== "ok" || !entries.some((e) => e.id === entry.id)) render();
+}
+
 els.filter.addEventListener("input", render);
 els.filterAccount.addEventListener("change", render);
 els.navHome.addEventListener("click", () => {
@@ -891,17 +979,23 @@ els.homeAll.addEventListener("click", () => {
   tab = "all";
   showView("blocked", { focusTitle: true });
 });
-// Opens the maintainer's GitHub Sponsors page; main owns the address (core HELP_LINKS), the page sends one word.
-els.navSponsor.addEventListener("click", () => {
-  void api.openHelp("sponsor").then(
-    (reply) => {
-      if (reply !== "done") setNotice("error", "Could not open the Sponsors page. See the log.");
-    },
-    () => {
-      setNotice("error", "Could not open the Sponsors page. See the log.");
-    },
-  );
-});
+// The menu's links out: main owns the addresses (core HELP_LINKS), the page sends one word.
+for (const [button, target, failed] of [
+  [els.navSponsor, "sponsor", "Could not open the Sponsors page. See the log."],
+  [els.navStar, "star", "Could not open GitHub. See the log."],
+  [els.navReview, "review", "Could not open the Microsoft Store. See the log."],
+]) {
+  button.addEventListener("click", () => {
+    void api.openHelp(target).then(
+      (reply) => {
+        if (reply !== "done") setNotice("error", failed);
+      },
+      () => {
+        setNotice("error", failed);
+      },
+    );
+  });
+}
 els.navRecent.addEventListener("click", () => {
   showView("recent");
 });
@@ -910,6 +1004,9 @@ els.navBlocked.addEventListener("click", () => {
 });
 els.navAccounts.addEventListener("click", () => {
   showView("accounts");
+});
+els.navTrusted.addEventListener("click", () => {
+  showView("trusted");
 });
 els.navQuiet.addEventListener("click", () => {
   showView("quiet");

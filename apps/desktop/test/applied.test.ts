@@ -1,16 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { NO_STARTTLS_MESSAGE } from "@senderban/core/node";
-import { appliedFor, laneViewOf, stillCoveredNote, unsyncedReason } from "../src/applied.js";
+import {
+  appliedFor,
+  laneViewOf,
+  stillCoveredNote,
+  stillListedNote,
+  unsyncedReason,
+} from "../src/applied.js";
+import type { BlockEntry } from "@senderban/core";
 import type { LaneView } from "../src/applied.js";
 
 describe("unsyncedReason", () => {
-  it("names a server that offers no encryption, and the code otherwise", () => {
+  it("names a server that offers no encryption, and nothing for a bare code", () => {
     const failed = { accountId: "a", status: "failed", code: "TRANSIENT" } as const;
     expect(unsyncedReason({ ...failed, message: NO_STARTTLS_MESSAGE })).toContain("encryption");
-    expect(unsyncedReason({ ...failed, message: "timed out" })).toBe("TRANSIENT");
-    expect(unsyncedReason({ accountId: "a", status: "partial", applied: 1, failed: 1 })).toBe(
-      "some changes failed",
-    );
+    expect(unsyncedReason({ ...failed, message: "timed out" })).toBeNull();
+    expect(unsyncedReason({ accountId: "a", status: "partial", applied: 1, failed: 1 })).toBeNull();
   });
 });
 
@@ -26,6 +31,30 @@ const view = (over: Partial<LaneView> = {}): LaneView => ({
 });
 const junk = { value: VALUE, action: "junk", match: "exactAddress" } as const;
 const reject = { value: VALUE, action: "reject", match: "exactAddress" } as const;
+
+describe("stillListedNote", () => {
+  const entry = (match: BlockEntry["match"], value: string): BlockEntry => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    match,
+    value,
+    action: "junk",
+    createdAt: "2026-12-14T00:00:00.000Z",
+  });
+
+  it("names the one address left under an unblocked domain, or counts them", () => {
+    expect(stillListedNote([], "shop.example")).toBe("");
+    expect(stillListedNote([entry("exactAddress", "a@other.example")], "shop.example")).toBe("");
+    expect(stillListedNote([entry("exactAddress", "a@shop.example")], "shop.example")).toBe(
+      " a@shop.example is still blocked on its own.",
+    );
+    expect(
+      stillListedNote(
+        [entry("exactAddress", "a@shop.example"), entry("exactAddress", "b@m.shop.example")],
+        "shop.example",
+      ),
+    ).toBe(" 2 addresses under shop.example are still blocked on their own.");
+  });
+});
 
 describe("stillCoveredNote", () => {
   it("says nothing when no rule is left over the address", () => {

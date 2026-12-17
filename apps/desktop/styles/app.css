@@ -363,11 +363,11 @@
   button.critical:hover:not([aria-disabled="true"]) {
     border-color: var(--fg);
   }
-  /* The Recent page's choices: a row's "Only this sender / Whole domain" and the mailbox choice in the head, the height of the small
+  /* The Recent page's choices: a row's "Sender / Domain" and the mailbox choice in the head, the height of the small
      buttons beside them (24 px, SC 2.5.8). One width everywhere; it may shrink in a narrow window. The domain in a row's choice is
      already cut from its start; a long mailbox name is cut at its end, whole on hover. */
   select.small {
-    /* "Whole domain " + a domain cut to DOMAIN_CHOICE_MAX (20) and its mark, at 12 px, with the arrow: 15rem shows it whole. */
+    /* "Domain " + a domain cut to DOMAIN_CHOICE_MAX (20) and its mark, at 12 px, with the arrow: 15rem shows it whole. */
     width: 15rem;
     min-width: 0;
     flex: 0 1 15rem;
@@ -408,7 +408,7 @@
      when a narrow window (640 px) puts it below the choice. */
   .rc-buttons {
     display: grid;
-    grid-template-columns: repeat(4, minmax(max-content, 4rem));
+    grid-template-columns: repeat(5, minmax(max-content, 4rem));
     gap: 8px;
     margin-inline-start: auto;
   }
@@ -425,8 +425,44 @@
   .rc-buttons [data-act="reject"] {
     grid-column: 3;
   }
-  .rc-buttons [data-act="mute"] {
+  .rc-buttons [data-act="mute"],
+  .rc-buttons [data-act="unmute"] {
     grid-column: 4;
+  }
+  .rc-buttons [data-act="trust"],
+  .rc-buttons [data-act="untrust"] {
+    grid-column: 5;
+  }
+  .rc-buttons [data-act="unblock"] {
+    grid-column: 3;
+  }
+  /* A blocked sender's row: a band in the error colour down its whole height, so it reads as refused before any word is read
+     (Ali 2026-12-14). A border, not a shadow: forced-colors keeps it. The padding gives back its 3 px, so the address stays in line
+     with the rows around it. */
+  .list > li[data-mark="blocked"] {
+    border-inline-start: 3px solid var(--error);
+    padding-inline-start: 11px;
+  }
+  /* On the list but not confirmed on this mailbox yet: the same band in the warning colour, and the word says "not confirmed yet". */
+  .list > li[data-mark="pending"] {
+    border-inline-start: 3px solid var(--warn);
+    padding-inline-start: 11px;
+  }
+
+  /* A trusted sender's row is a light green box with the band of the blocked row's place, and the Trust button that makes it is
+     light green too (Ali 2026-12-14). The word "Trusted" says it as well, not the colour alone. */
+  .list > li[data-mark="trusted"],
+  #trusted-list > li {
+    border-inline-start: 3px solid var(--ok);
+    padding-inline-start: 11px;
+    background: var(--tint-ok);
+  }
+  .rc-buttons > button[data-act="trust"]:not([aria-disabled="true"]),
+  .row-actions > button[data-act="trust"]:not(:disabled):not([aria-disabled="true"]),
+  #trusted-add button:not(:disabled) {
+    border-color: var(--ok);
+    background: var(--tint-ok);
+    color: var(--ok);
   }
 
   /* A notice that asks for an action (restart). */
@@ -507,6 +543,13 @@
   }
   .list > li:first-child {
     border-top: 0;
+  }
+  /* Unblock and Trust of a Blocked senders row: one flex item, so the two wrap together and stay at the right edge. */
+  .row-actions {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    margin-inline-start: auto;
   }
   .list > li:hover {
     background: var(--tint-hover);
@@ -651,10 +694,96 @@
     flex: none;
     white-space: pre;
   }
+  .what .facts.wrap {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
+  }
+  .what .fact {
+    white-space: nowrap;
+  }
+  /* Blocked senders row. Top line: the blocked address at the left, "from <mailbox>" at the right edge. A window too narrow for both
+     puts the second on its own line, still at the right: it is cut with an ellipsis only when it alone is wider than the row. */
+  .row-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-width: 0;
+  }
+  .row-top .value {
+    flex: 0 1 auto;
+    max-width: 100%;
+  }
+  .row-from {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: end;
+  }
+  /* Sub line: the facts at the left, the flags (what needs a look) at the right; the flags drop under the facts when the row is narrow. */
+  .row-sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-width: 0;
+  }
+  .row-sub .line {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .row-sub .flags {
+    flex: none;
+    margin-inline-start: auto;
+  }
   .what .line {
     flex-wrap: nowrap;
     column-gap: 0;
     min-width: 0;
+  }
+  /* Recent mail reads as a mail list does (Outlook, Apple Mail, Gmail: sender strongest, subject in the text colour, time and
+     mailbox quiet), Ali 2026-12-14 "textler belirgin değil, domain bold". Only here: the block lists keep the 12 px / 600 address
+     Ali chose on 2026-11-24, where a column of addresses at 13 px / 700 read heavy. */
+  #recent-list .value {
+    font-size: var(--text-sm);
+  }
+  #recent-list .value .local {
+    color: var(--fg);
+  }
+  #recent-list .value .domain {
+    font-weight: 700;
+  }
+  #recent-list .subject {
+    color: var(--fg);
+    font-size: var(--text-sm);
+  }
+  /* The row's top line: the sender at the left; mark, time and mailbox in the top right corner, so the subject below has the whole
+     width. A narrow window moves the corner group to its own line, still at the right. */
+  .rc-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-width: 0;
+  }
+  .rc-corner {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: auto;
+  }
+  .rc-corner .flags {
+    flex: none;
+    margin-inline-end: 12px;
   }
 
   /*
@@ -812,8 +941,11 @@
     flex-basis: 120px;
   }
   .home-cols .list > li {
-    flex-wrap: nowrap;
     padding: 6px 14px;
+  }
+  /* A row's flags (Outlook: text match, Not confirmed) take their own line under the text: beside it the unwrapped second line ran under them. */
+  .home-cols .list > li > .flags {
+    flex: 0 0 100%;
   }
   .home-cols .card-head {
     padding-block: 10px;
@@ -852,12 +984,30 @@
     background: none;
   }
 
-  /* Sponsor: a link out, at the foot of the menu above the status. */
-  .sponsor {
+  /* Sponsor, star and rating: links out, at the foot of the menu above the status. */
+  .menu-links {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     margin-top: auto;
   }
-  .sponsor:not([hidden]) + .health {
+  .menu-links + .health {
     margin-top: 0;
+  }
+  /* The one red mark that is not an error (Ali 2026-12-13); the token is already measured on the menu glass. */
+  .nav svg.heart {
+    color: var(--error);
+    fill: currentColor;
+  }
+  /* A short window (the 640 x 480 minimum): ten menu rows and the status box fit only at a tighter height, still over the 24 px target. */
+  @media (max-height: 540px) {
+    .sidebar {
+      gap: 8px;
+      padding: 8px;
+    }
+    .nav {
+      min-height: 26px;
+    }
   }
   .nav svg.out {
     width: 12px;

@@ -92,6 +92,7 @@ describe("RecentMailService", () => {
       [
         "account",
         "acts",
+        "blockedScope",
         "domain",
         "domainLabel",
         "from",
@@ -306,7 +307,13 @@ describe("RecentMailService", () => {
     const next = (await service.view()).rows[0]?.key ?? "";
     expect(service.take(row?.key ?? "")).toBeNull();
     // One click per key, as a toast's id.
-    expect(service.take(next)).toEqual({ accountId: "a", sender: "x@one.example", ...OFFER });
+    expect(service.take(next)).toEqual({
+      accountId: "a",
+      sender: "x@one.example",
+      ...OFFER,
+      blocked: false,
+      held: null,
+    });
     expect(service.take(next)).toBeNull();
     expect(service.take("not-a-key")).toBeNull();
   });
@@ -340,6 +347,8 @@ describe("RecentMailService", () => {
       sender: "x@one.example",
       acts: ["junk", "trash", "reject"],
       domain: "one.example",
+      blocked: false,
+      held: null,
     });
   });
 
@@ -412,7 +421,13 @@ describe("RecentMailService", () => {
       clock.t += RECENT_TTL_MS;
       await vi.advanceTimersByTimeAsync(RECENT_TTL_MS);
       // The page still shows the row: a click on it works (perf review 2026-11-24 W2).
-      expect(service.take(key)).toEqual({ accountId: "g", sender: "x@one.example", ...OFFER });
+      expect(service.take(key)).toEqual({
+        accountId: "g",
+        sender: "x@one.example",
+        ...OFFER,
+        blocked: false,
+        held: null,
+      });
       await service.view();
       expect(memos).toEqual([0, 1, 0]);
     } finally {
@@ -518,7 +533,13 @@ describe("RecentMailService", () => {
     service.release();
     expect(service.take(first)).toBeNull();
     const second = (await service.view()).rows[0]?.key ?? "";
-    expect(service.take(second)).toEqual({ accountId: "a", sender: "x@one.example", ...OFFER });
+    expect(service.take(second)).toEqual({
+      accountId: "a",
+      sender: "x@one.example",
+      ...OFFER,
+      blocked: false,
+      held: null,
+    });
   });
 
   it("keeps no keys from a look that was still waiting when the page closed", async () => {
@@ -597,14 +618,23 @@ describe("recentMarks", () => {
       list,
       own: { domains: new Set(), addresses: new Set(["me@home.example"]) },
       quiet: (sender) => sender === "quiet@spam.example",
+      trusted: (sender) => sender === "friend@spam.example",
       provider: (id) => (id === "g" ? "gmail" : id === "m" ? "microsoft" : "imap"),
       applied: () => true,
       ...over,
     });
 
+  it("says trusted before muted, and blocked before either", () => {
+    expect(marks([])("i", "friend@spam.example")).toBe("trusted");
+    expect(marks([], { quiet: () => true })("i", "friend@spam.example")).toBe("trusted");
+    expect(marks([entry("exactAddress", "friend@spam.example")])("i", "friend@spam.example")).toBe(
+      "blocked",
+    );
+  });
+
   it("marks a sender under a blocked domain blocked on an IMAP account", () => {
     expect(marks([entry("subdomains", "spam.example")])("i", "news@x.spam.example")).toBe(
-      "blocked",
+      "blocked-domain",
     );
   });
 
@@ -620,17 +650,44 @@ describe("recentMarks", () => {
   it("does not mark an Outlook row blocked under a domain Outlook refuses, and does under one it takes", () => {
     // Its text match would also reach the person's own home.example mail.
     expect(marks([entry("exactDomain", "x.home.example")])("m", "a@x.home.example")).toBeNull();
-    expect(marks([entry("exactDomain", wide)])("m", `a@${wide}`)).toBe("blocked");
+    expect(marks([entry("exactDomain", wide)])("m", `a@${wide}`)).toBe("blocked-domain");
   });
 
-  it("does not mark blocked on an account whose rules are not known to be in place", () => {
+  it("says blocked-pending, not blocked, on an account whose rules are not known to be in place", () => {
     const of = marks([entry("exactAddress", "a@spam.example")], { applied: (id) => id !== "i" });
-    expect(of("i", "a@spam.example")).toBeNull();
+    expect(of("i", "a@spam.example")).toBe("blocked-pending");
     expect(of("j", "a@spam.example")).toBe("blocked");
+    // Nothing on the list for it: nothing to wait for.
+    expect(of("i", "b@spam.example")).toBeNull();
+  });
+
+  it("does not call a Gmail row pending for a domain entry Gmail never takes", () => {
+    const of = marks([entry("subdomains", "spam.example")], { applied: () => false });
+    expect(of("g", "news@spam.example")).toBeNull();
+    expect(of("i", "news@spam.example")).toBe("blocked-pending");
+  });
+
+  it("offers Unblock and Trust on a pending row: it is on the list, and the click would say already blocked", async () => {
+    const { service } = rig(
+      [
+        {
+          accountId: "i",
+          provider: "imap",
+          read: () => Promise.resolve([mail("1", "a@spam.example")]),
+        },
+      ],
+      { marks: () => marks([entry("exactAddress", "a@spam.example")], { applied: () => false }) },
+    );
+    const view = await service.view();
+    expect(view.rows[0]?.mark).toBe("pending");
+    const target = service.take(view.rows[0]?.key ?? "");
+    expect(target?.blocked).toBe(true);
+    expect(target !== null && offered(target, "unblock", "address")).toBe(true);
+    expect(target !== null && offered(target, "trust", "address")).toBe(true);
   });
 
   it("falls back to muted, and names the person's own address first", () => {
-    const of = marks([entry("exactAddress", "quiet@spam.example")], { applied: () => false });
+    const of = marks([], { applied: () => false });
     expect(of("i", "quiet@spam.example")).toBe("muted");
     expect(of("i", "me@home.example")).toBe("own");
   });
@@ -652,7 +709,93 @@ describe("recentMarks", () => {
       accountId: "g",
       sender: "news@spam.example",
       ...OFFER,
+      blocked: false,
+      held: null,
     });
+  });
+});
+
+describe("Recent: blocked rows and new mail (2026-12-14)", () => {
+  const block = (match: BlockEntry["match"], value: string): BlockEntry => ({
+    id: "00000000-0000-4000-8000-000000000002",
+    match,
+    value,
+    action: "reject",
+    createdAt: "2026-12-14T00:00:00.000Z",
+  });
+  const marksOf = (list: BlockEntry[]) =>
+    recentMarks({
+      list,
+      own: { domains: new Set(), addresses: new Set() },
+      quiet: () => false,
+      trusted: () => false,
+      provider: (id) => (id === "g" ? "gmail" : "imap"),
+      applied: () => true,
+    });
+
+  it("says which entry blocks a row: the domain, or the address alone", async () => {
+    const a = source("a", () =>
+      Promise.resolve([
+        mail("1", "x@spam.example"),
+        mail("2", "y@one.example"),
+        mail("3", "z@two.example"),
+      ]),
+    );
+    const { service } = rig([a], {
+      marks: () =>
+        marksOf([block("exactDomain", "spam.example"), block("exactAddress", "y@one.example")]),
+    });
+    const view = await service.view();
+    expect(view.rows.map((r) => [r.from, r.mark, r.blockedScope])).toEqual([
+      ["x@spam.example", "blocked", "domain"],
+      ["y@one.example", "blocked", "address"],
+      // Not announced in this rig: "missed", and no scope, as on any row that is not blocked.
+      ["z@two.example", "missed", null],
+    ]);
+    // Unblock is offered on a blocked row only: its target says so.
+    expect(service.take(view.rows[0]?.key ?? "")?.blocked).toBe(true);
+    expect(service.take(view.rows[2]?.key ?? "")?.blocked).toBe(false);
+  });
+
+  it("offers unblock on a blocked row only, whatever scope the page sends", () => {
+    const row: RecentOffer = { acts: ["junk", "trash", "reject"], domain: "one.example" };
+    expect(offered({ ...row, blocked: true }, "unblock", "address")).toBe(true);
+    expect(offered({ ...row, blocked: true }, "unblock", "domain")).toBe(true);
+    expect(offered({ ...row, blocked: false }, "unblock", "address")).toBe(false);
+    expect(offered(row, "unblock", "address")).toBe(false);
+  });
+
+  it("puts an announced mail on top of the held rows without asking the provider", async () => {
+    const a = source("a", () => Promise.resolve([mail("1", "s1@one.example")]));
+    const { service } = rig([a]);
+    await service.view();
+    expect(service.arrived("a", mail("2", "s2@one.example"))).toBe(true);
+    const view = await service.view();
+    expect(a.reads).toBe(1);
+    expect(view.rows.map((r) => r.from)).toContain("s2@one.example");
+    expect(view.rows).toHaveLength(2);
+    // An account with no held rows has nothing to redraw: the next look reads it whole.
+    expect(service.arrived("nobody", mail("3", "s3@one.example"))).toBe(false);
+  });
+
+  it("keeps a mail announced while the account was being read", async () => {
+    const held: ((mails: ReturnType<typeof mail>[]) => void)[] = [];
+    const a = source(
+      "a",
+      () =>
+        new Promise<ReturnType<typeof mail>[]>((resolve) => {
+          held.push(resolve);
+        }),
+    );
+    const { service } = rig([a]);
+    const look = service.view();
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    service.arrived("a", mail("2", "s2@one.example"));
+    held[0]?.([mail("1", "s1@one.example")]);
+    const view = await look;
+    expect(view.rows.map((r) => r.from).sort()).toEqual(["s1@one.example", "s2@one.example"]);
   });
 });
 
@@ -683,17 +826,23 @@ describe("offered", () => {
 
 describe("recentAction", () => {
   it("does what the toast's button does: a whole domain is filed in the default folder, never refused at the server", () => {
-    expect(recentAction("reject", "domain", "trash")).toBe("trash");
-    expect(recentAction("reject", "domain", "junk")).toBe("junk");
-    expect(recentAction("reject", "address", "trash")).toBe("reject");
-    expect(recentAction("junk", "domain", "trash")).toBe("junk");
-    expect(recentAction("trash", "address", "junk")).toBe("trash");
-    expect(recentAction("mute", "domain", "junk")).toBe("quiet");
+    expect(recentAction("reject")).toBe("reject");
+    expect(recentAction("junk")).toBe("junk");
+    expect(recentAction("trash")).toBe("trash");
+    expect(recentAction("mute")).toBe("quiet");
   });
 });
 
 describe("rowOffer", () => {
   const own = { domains: new Set(["spam.example.net"]), addresses: new Set(["me@home.example"]) };
+
+  it("gives a Gmail row the whole domain where another account can carry it", () => {
+    expect(rowOffer("gmail", "news@shop.example", own, false, true)).toEqual({
+      acts: ["trash"],
+      domain: "shop.example",
+    });
+    expect(rowOffer("gmail", "friend@gmail.com", own, false, true).domain).toBeNull();
+  });
 
   it("gives a Gmail row Trash alone and no domain, as its toast", () => {
     expect(rowOffer("gmail", "news@shop.example", own, true)).toEqual({
@@ -729,5 +878,28 @@ describe("rowOffer", () => {
       acts: ["junk", "trash"],
       domain: null,
     });
+  });
+});
+
+describe("offered on a trusted or a muted row", () => {
+  const acts = ["junk", "trash", "reject"] as const;
+  const row = (held: "trusted" | "muted" | null) => ({ acts, domain: "shop.example", held });
+
+  it("offers no block and no second mute, only the way off the list", () => {
+    for (const held of ["trusted", "muted"] as const) {
+      for (const act of [...acts, "mute"] as const) {
+        expect(offered(row(held), act, "address")).toBe(false);
+      }
+    }
+    expect(offered(row("trusted"), "untrust", "address")).toBe(true);
+    expect(offered(row("muted"), "unmute", "address")).toBe(true);
+    expect(offered(row("muted"), "trust", "domain")).toBe(true);
+    expect(offered(row("trusted"), "trust", "address")).toBe(false);
+  });
+
+  it("offers Trust, never Untrust, on a plain row", () => {
+    expect(offered(row(null), "trust", "address")).toBe(true);
+    expect(offered(row(null), "untrust", "address")).toBe(false);
+    expect(offered(row(null), "unmute", "address")).toBe(false);
   });
 });

@@ -24,6 +24,7 @@ import type {
   GraphRecentClient,
   RecentAct,
   RecentMail,
+  RecentRowAct,
 } from "@senderban/core";
 
 // Scale budget (.task/recent-mail-0-4-0.md, A0): requests leave only when the Recent mail view is opened or refreshed, never on a
@@ -82,7 +83,8 @@ export interface RecentSource {
  * What the row says beside the sender. `missed`: the mail came while Senderban ran, and no notification for this sender on this
  * account was shown since (the five-per-drain limit, a quiet sender being the other reason, which is `muted`).
  */
-export type RecentMark = "blocked" | "muted" | "own" | "unreadable" | "missed" | "none";
+export type RecentMark =
+  "blocked" | "pending" | "trusted" | "muted" | "own" | "unreadable" | "missed" | "none";
 /**
  * `large`: a mail among the newest is too large to read, so the account's rows are not listed (RECENT_TOO_LARGE_MAILS). `reading`:
  * its first read is still running past RECENT_LOOK_WAIT_MS.
@@ -99,10 +101,12 @@ export interface RecentRowView {
   readonly mark: RecentMark;
   /** The buttons the toast of this mail would have (beside Mute), in the toast's order. Empty for a row with nothing to click. */
   readonly acts: RecentOffer["acts"];
-  /** The domain the row offers to act on as a whole, as the toast's "Whole domain" choice; null when it must not be offered. */
+  /** The domain the row offers to act on as a whole, as the toast's "Domain" choice; null when it must not be offered. */
   readonly domain: string | null;
   /** `domain` as the toast's choice shows it: cut from its start behind a mark (domainTail), so the end a look-alike cannot fake stays. */
   readonly domainLabel: string | null;
+  /** On a blocked row, whether a domain entry reaches the sender ("domain") or only its address does; null on any other row. */
+  readonly blockedScope: BlockScope | null;
 }
 
 export interface RecentView {
@@ -117,7 +121,7 @@ export interface RecentView {
  * What a row offers, as the toast of the same mail on the same account offers it (buildMailToastXml): Junk and Trash, "reject" (the
  * toast's red "Block") only where the server refuses and the person turned it on, Trash alone on Gmail; and the whole domain where the
  * toast has its "Domain" button. Mute is on every row that has a sender to click. The row keeps a choice of who with Junk and Trash
- * (the toast's "Domain" goes to the default folder only), and hides "Block" while "Whole domain" is chosen (recent.js).
+ * (the toast's "Domain" goes to the default folder only), and hides "Block" while "Domain" is chosen (recent.js).
  */
 export interface RecentOffer {
   readonly acts: readonly ("junk" | "trash" | "reject")[];
@@ -128,7 +132,19 @@ export interface RecentOffer {
 export interface RecentTarget extends RecentOffer {
   readonly accountId: string;
   readonly sender: string;
+  /** The row was marked blocked: only then does it offer "unblock". */
+  readonly blocked: boolean;
+  /** On the Trusted or the Muted list: such a row offers no block, and the way off that list. */
+  readonly held: "trusted" | "muted" | null;
 }
+
+/**
+ * What the lists say about a sender on an account. "blocked-domain": blocked, and a domain entry is among what reaches it.
+ * "blocked-pending": the list holds an entry this provider takes, but no round has confirmed it on this account (a failed round, a
+ * backlog): the page says "not confirmed yet" and still offers Unblock, the only way back.
+ */
+export type RecentKnown =
+  "blocked" | "blocked-domain" | "blocked-pending" | "trusted" | "muted" | "own" | null;
 
 /**
  * What the toast of a mail from `sender` on an account of this provider offers, for its Recent row (one rule, so the two cannot drift):
@@ -141,9 +157,11 @@ export function rowOffer(
   sender: string,
   own: OwnMail,
   refuses: boolean,
+  /** Another account can carry a domain rule: a Gmail row then has "Domain" (only the sender on Gmail, ADR 0009 point 6). */
+  elsewhere = false,
 ): RecentOffer {
-  if (provider === "gmail") return { acts: ["trash"], domain: null };
   const domain = blockableDomain(sender, own);
+  if (provider === "gmail") return { acts: ["trash"], domain: elsewhere ? domain : null };
   if (provider === "microsoft") {
     return {
       acts: ["junk", "trash"],
@@ -160,23 +178,28 @@ export function rowOffer(
  * True when a click asks only for what its row offered, as a toast button carries only its own act: Mute on any row with a target,
  * a block act the row showed, the whole domain only where the row had that choice. The page is not trusted to ask for more.
  */
-export function offered(target: RecentOffer, act: RecentAct, scope: BlockScope): boolean {
+export function offered(
+  target: RecentOffer & { readonly blocked?: boolean; readonly held?: "trusted" | "muted" | null },
+  act: RecentRowAct,
+  scope: BlockScope,
+): boolean {
+  // Unblock takes off what reaches the sender, whatever the scope says: offered on a blocked row only.
+  if (act === "unblock") return target.blocked === true;
+  if (act === "untrust") return target.held === "trusted";
+  if (act === "unmute") return target.held === "muted";
   if (scope === "domain" && target.domain === null) return false;
+  // Trust also takes a block off, so a blocked row has it too.
+  if (act === "trust") return target.held !== "trusted";
+  if (target.held === "trusted" || target.held === "muted") return false;
   return act === "mute" || target.acts.includes(act);
 }
 
 /**
- * What an offered click does, as parseActivation reads the toast's: a whole domain is never refused at the server, so "Block" with
- * the domain chosen files it in the person's default folder (parseActivation reads a 0.3/0.4 toast's choice box so). The page
- * no longer sends that pair (it hides "Block" while "Whole domain" is chosen); kept for an out-of-date or hand-made call.
+ * What an offered click does: the act itself, for the sender or for the whole domain alike ("Block" on a domain is refused at
+ * the server, ADR 0008 point 2).
  */
-export function recentAction(
-  act: RecentAct,
-  scope: BlockScope,
-  defaultAction: "junk" | "trash",
-): BlockAction | typeof QUIET_CHOICE {
-  if (act === "mute") return QUIET_CHOICE;
-  return act === "reject" && scope === "domain" ? defaultAction : act;
+export function recentAction(act: RecentAct): BlockAction | typeof QUIET_CHOICE {
+  return act === "mute" ? QUIET_CHOICE : act;
 }
 
 /** Who was announced when, per account, in memory: "Not notified" is the absence of a line here. */
@@ -220,7 +243,7 @@ export interface RecentDeps {
    * What the list already says about a sender on an account: on the block list, on "Don't ask again", one of the person's own.
    * Called once per look; the function it returns once per row, so a look reads the lists once, not once per row.
    */
-  readonly marks: () => (accountId: string, sender: string) => "blocked" | "muted" | "own" | null;
+  readonly marks: () => (accountId: string, sender: string) => RecentKnown;
   readonly announced: Announcements;
   /** What a row of this sender on this account offers: the toast's buttons and choice for the same mail (RecentOffer). */
   readonly offer: (accountId: string, sender: string) => RecentOffer;
@@ -252,6 +275,7 @@ export interface RecentMarkInputs {
   readonly list: Blocklist;
   readonly own: OwnMail;
   readonly quiet: (sender: string) => boolean;
+  readonly trusted: (sender: string) => boolean;
   readonly provider: (accountId: string) => RecentProvider;
   /** False when the account's rules are not known to be in place: no lane runs for it, or its last sync failed or was not read back. */
   readonly applied: (accountId: string) => boolean;
@@ -264,14 +288,36 @@ export interface RecentMarkInputs {
  */
 export function recentMarks(
   inputs: RecentMarkInputs,
-): (accountId: string, sender: string) => "blocked" | "muted" | "own" | null {
+): (accountId: string, sender: string) => RecentKnown {
   const { list, own } = inputs;
   const isOwn = (address: string): boolean => isOwnMailbox(address, own);
   const any = coverLookup(list, own);
   let gmail: ((sender: string) => boolean) | null = null;
   let outlook: ((sender: string) => boolean) | null = null;
-  const reaches = (accountId: string, sender: string): boolean => {
-    if (!any(sender) || !inputs.applied(accountId)) return false;
+  let domainAny: ((sender: string) => boolean) | null = null;
+  let domainOutlook: ((sender: string) => boolean) | null = null;
+  // Of a blocked sender: does a domain entry reach it here? Gmail holds no domain entry (gmailCover), Outlook only those it takes.
+  const byDomain = (accountId: string, sender: string): boolean => {
+    switch (inputs.provider(accountId)) {
+      case "imap":
+        domainAny ??= coverLookup(
+          list.filter((e) => e.match !== "exactAddress"),
+          own,
+        );
+        return domainAny(sender);
+      case "gmail":
+        return false;
+      case "microsoft":
+        domainOutlook ??= coverLookup(
+          list.filter((e) => e.match !== "exactAddress" && outlookCover(e, own) !== "no"),
+          own,
+        );
+        return domainOutlook(sender);
+    }
+  };
+  // The list holds an entry this account's provider takes for the sender, confirmed or not.
+  const listed = (accountId: string, sender: string): boolean => {
+    if (!any(sender)) return false;
     switch (inputs.provider(accountId)) {
       case "imap":
         return true;
@@ -289,14 +335,14 @@ export function recentMarks(
         return outlook(sender);
     }
   };
-  return (accountId, sender) =>
-    isOwn(sender)
-      ? "own"
-      : reaches(accountId, sender)
-        ? "blocked"
-        : inputs.quiet(sender)
-          ? "muted"
-          : null;
+  return (accountId, sender) => {
+    if (isOwn(sender)) return "own";
+    if (listed(accountId, sender)) {
+      if (!inputs.applied(accountId)) return "blocked-pending";
+      return byDomain(accountId, sender) ? "blocked-domain" : "blocked";
+    }
+    return inputs.trusted(sender) ? "trusted" : inputs.quiet(sender) ? "muted" : null;
+  };
 }
 
 /** What failed, as the log may say it: an AdapterError's code or an error's class name, nothing a server wrote. */
@@ -348,6 +394,8 @@ export class RecentMailService {
   /** The reads running, which can outlive the look that started them (RECENT_LOOK_WAIT_MS); null when none. */
   #reading: Promise<void> | null = null;
   readonly #inFlight = new Set<string>();
+  /** Mail announced while an account's read was under way; at most RECENT_MAX each, gone when that read ends. */
+  readonly #late = new Map<string, readonly RecentMail[]>();
   /** Moves at `release` and `forget`: a look that began before does not hand its keys out after. */
   #generation = 0;
   /** Accounts removed while the running round reads: theirs is neither started nor kept. Emptied when the round ends. */
@@ -386,6 +434,23 @@ export class RecentMailService {
     if (this.#reading !== null) this.#gone.add(accountId);
     this.#drop(accountId, true);
     this.#deps.announced.forget(accountId);
+  }
+
+  /**
+   * New mail was announced on the account: it goes on top of the held rows from the headers the watcher already read, so the list
+   * has it at once and no provider is asked (2026-12-14: a re-read per mail would end Gmail's day after about 73 mails). Returns
+   * whether there are rows to redraw; an account with none is read whole at the next look anyway.
+   */
+  arrived(accountId: string, mail: RecentMail): boolean {
+    // A read under way may have listed the mailbox before this mail came: kept, and put on top of what it brings.
+    if (this.#inFlight.has(accountId)) {
+      const late = this.#late.get(accountId) ?? [];
+      this.#late.set(accountId, [mail, ...late].slice(0, RECENT_MAX));
+    }
+    const cached = this.#cache.get(accountId);
+    if (cached?.status !== "ok") return false;
+    this.#cache.set(accountId, { ...cached, mails: [mail, ...cached.mails].slice(0, RECENT_MAX) });
+    return true;
   }
 
   /** The page closed: the keys of the rows it showed go (account and sender, no subject). */
@@ -498,6 +563,8 @@ export class RecentMailService {
       this.#memo.set(source.accountId, memo);
     }
     const held = memo;
+    // Only a mail announced from here on can be missing from this read.
+    this.#late.delete(source.accountId);
     // In an async arrow: a source that threw at once would otherwise end the pool while its other reads still run.
     const outcome = await withDeadline(
       async (signal) => source.read(signal, held),
@@ -525,8 +592,13 @@ export class RecentMailService {
     } else if (outcome.mails === null) {
       entry = { asked: at, read: at, mails: [], status: "offline" };
     } else {
-      entry = { asked: at, read: at, mails: outcome.mails.slice(0, RECENT_MAX), status: "ok" };
+      const read = outcome.mails;
+      const late = (this.#late.get(source.accountId) ?? []).filter(
+        (m) => !read.some((r) => r.from === m.from && r.subject === m.subject),
+      );
+      entry = { asked: at, read: at, mails: [...late, ...read].slice(0, RECENT_MAX), status: "ok" };
     }
+    this.#late.delete(source.accountId);
     this.#cache.set(source.accountId, entry);
     // A read that lands after its look returned (RECENT_LOOK_WAIT_MS) gets its drop timer now, not when the whole pool ends.
     this.#expire();
@@ -557,13 +629,21 @@ export class RecentMailService {
       if (cached.status !== "ok") problems.push({ account, status: cached.status });
       for (const mail of cached.mails) {
         const key = randomUUID();
-        const mark = this.#markOf(markOf, source.accountId, mail, now);
+        const known = this.#markOf(markOf, source.accountId, mail, now);
+        const mark: RecentMark =
+          known === "blocked-domain" ? "blocked" : known === "blocked-pending" ? "pending" : known;
         const offer: RecentOffer =
           mail.from !== null && mark !== "own"
             ? this.#deps.offer(source.accountId, mail.from)
             : { acts: [], domain: null };
         if (mail.from !== null && mark !== "own") {
-          targets.set(key, { accountId: source.accountId, sender: mail.from, ...offer });
+          targets.set(key, {
+            accountId: source.accountId,
+            sender: mail.from,
+            ...offer,
+            blocked: mark === "blocked" || mark === "pending",
+            held: mark === "trusted" || mark === "muted" ? mark : null,
+          });
         }
         rows.push({
           key,
@@ -572,9 +652,11 @@ export class RecentMailService {
           subject: mail.subject,
           receivedMs: mail.receivedMs,
           mark,
-          acts: offer.acts,
+          acts: mark === "trusted" || mark === "muted" ? [] : offer.acts,
           domain: offer.domain,
           domainLabel: offer.domain === null ? null : domainTail(offer.domain, DOMAIN_CHOICE_MAX),
+          blockedScope:
+            known === "blocked-domain" ? "domain" : known === "blocked" ? "address" : null,
         });
       }
     }
@@ -590,7 +672,7 @@ export class RecentMailService {
     accountId: string,
     mail: RecentMail,
     now: number,
-  ): RecentMark {
+  ): RecentMark | "blocked-domain" | "blocked-pending" {
     if (mail.from === null) return "unreadable";
     const known = markOf(accountId, mail.from);
     if (known !== null) return known;

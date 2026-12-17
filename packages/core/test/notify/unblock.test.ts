@@ -12,14 +12,18 @@ function setup(
     verify?: (id: string) => Promise<VerifyOutcome>;
   } = {},
 ) {
-  const remove = vi.fn(() => options.removed ?? true);
+  const remove = vi.fn((ids: readonly string[]) => ((options.removed ?? true) ? [...ids] : []));
   const applied = (id: string): Promise<SyncOutcome> =>
     Promise.resolve({ accountId: id, status: "applied", applied: 1, failed: 0 });
   const verified = (id: string): Promise<VerifyOutcome> =>
     Promise.resolve({ accountId: id, status: "verified" });
   const sync = vi.fn(options.sync ?? applied);
   const verify = vi.fn(options.verify ?? verified);
-  const deps: UnblockDeps = { store: { remove }, engine: { sync, verify }, accountIds: ["a", "b"] };
+  const deps: UnblockDeps = {
+    store: { removeMany: remove },
+    engine: { sync, verify },
+    accountIds: ["a", "b"],
+  };
   return { deps, remove, sync, verify };
 }
 
@@ -42,7 +46,7 @@ describe("unblock", () => {
   it("removes the entry, then syncs and reads back every account", async () => {
     const { deps, remove, sync, verify } = setup();
     const result = await unblock(deps, ID);
-    expect(remove).toHaveBeenCalledExactlyOnceWith(ID);
+    expect(remove).toHaveBeenCalledExactlyOnceWith([ID]);
     expect(sync.mock.calls).toEqual([["a"], ["b"]]);
     expect(verify.mock.calls).toEqual([["a"], ["b"]]);
     expect(result).toEqual({

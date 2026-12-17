@@ -30,3 +30,24 @@ describe("the page scripts", () => {
     expect(readFileSync(file, "utf8")).not.toMatch(SINKS);
   });
 });
+
+// U16 (ADR 0022): a blocked sender is trusted from its row, through the same IPC step as the Trusted page and Recent mail (main asks
+// before a wider domain block comes off). The row script runs in a page with no test harness, so this reads the source: the wiring
+// is what must not be lost.
+describe("the Blocked senders rows", () => {
+  const source = readFileSync(join(assets, "manage", "manage.js"), "utf8");
+
+  it("offer Unblock then Trust, together in one group like a Recent row", () => {
+    expect(source).toContain('trustButton.textContent = "Trust"');
+    expect(source).toContain("actions.append(button, trustButton)");
+    expect(source).toContain('actions.className = "row-actions"');
+  });
+
+  it("trust through the one main-process step and read the list no more than the page's own change event does", () => {
+    const body = source.slice(source.indexOf("async function trust(entry)"));
+    const end = body.indexOf("\n}\n");
+    const fn = body.slice(0, end);
+    expect(fn).toContain("api.trustedAdd(entry.value)");
+    expect(fn).not.toContain("refresh()");
+  });
+});

@@ -23,6 +23,14 @@ export type ToastDuration = (typeof TOAST_DURATIONS)[number];
 export const NOTIFICATION_STYLES = ["window", "windows"] as const;
 export type NotificationStyle = (typeof NOTIFICATION_STYLES)[number];
 
+/**
+ * Reading Sent to unblock an address the person wrote to (.task/sent-unblock.md). `ask`: not answered yet, so nothing is read; the
+ * first start shows a card. Off until the person says yes: a new use of mail data (Gmail included) needs their consent first
+ * (Google API Services User Data Policy).
+ */
+export const SENT_CHECK_MODES = ["ask", "on", "off"] as const;
+export type SentCheckMode = (typeof SENT_CHECK_MODES)[number];
+
 export const SettingsSchema = z.strictObject({
   defaultAction: z.enum(DEFAULT_ACTIONS),
   /** Starts the choice on "Block at server" where the mailbox offers it. */
@@ -33,6 +41,8 @@ export const SettingsSchema = z.strictObject({
   notificationStyle: z.enum(NOTIFICATION_STYLES),
   /** Asks GitHub once a day whether a newer version is out (update.ts). Required here: a save from the page names it. */
   checkUpdates: z.boolean(),
+  /** "You wrote to someone you blocked": see SENT_CHECK_MODES. */
+  sentCheck: z.enum(SENT_CHECK_MODES),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -47,15 +57,17 @@ export const DEFAULT_SETTINGS: Settings = {
   toastDuration: "long",
   notificationStyle: "window",
   checkUpdates: true,
+  sentCheck: "ask",
 };
 
 export const SettingsFileSchema = z.strictObject({
   version: z.literal(1),
-  // A file written before 0.3 has no `checkUpdates`: on; before 0.4 no `notificationStyle`: the window. Only the file gets these
-  // defaults, never the IPC save (SettingsSchema).
+  // A file written before 0.3 has no `checkUpdates`: on; before 0.4 no `notificationStyle`: the window; before 0.4.3 no `sentCheck`:
+  // not asked yet. Only the file gets these defaults, never the IPC save (SettingsSchema).
   settings: SettingsSchema.extend({
     checkUpdates: z.boolean().default(true),
     notificationStyle: z.enum(NOTIFICATION_STYLES).default("window"),
+    sentCheck: z.enum(SENT_CHECK_MODES).default("ask"),
   }),
 });
 

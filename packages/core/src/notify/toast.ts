@@ -138,8 +138,9 @@ export interface MailToast {
    */
   readonly rejectsAtServer: boolean;
   /**
-   * True for a Gmail message: a Gmail filter can only move to Trash, so the toast has "Trash" and "Mute" and nothing else (no Junk, no
-   * "Block", no whole domain). The click is held to Trash again in `blockPending`, because a click does not have to match what the toast showed.
+   * True for a Gmail message: a Gmail filter can only move to Trash, so the toast has "Trash", "Mute" and, where `domain` is set
+   * (another account can carry a domain rule), "Domain"; no Junk, no "Block". The click is held to Trash again in `blockPending`,
+   * because a click does not have to match what the toast showed.
    */
   readonly trashOnly?: boolean;
   /** At or over the limit the person set for this mailbox, with "ask" as what happens: the toast says so, and nothing more changes. */
@@ -204,6 +205,8 @@ export const SPAM_HIGH = 5;
 
 /** The one line a Gmail toast carries about what is missing (a Gmail filter takes single addresses and Trash only, ADR 0009). */
 export const GMAIL_MISSING_NOTE = "Gmail has no whole-domain or block-at-server option";
+/** The same line where a Gmail toast has the domain choice: the domain rule is for the other accounts. */
+export const GMAIL_DOMAIN_NOTE = "On Gmail a domain block stops only this sender";
 
 /** Every mark a toast draws or drew itself (the 0.3 sender mark and the spam dots): taken out of a subject and a sender's name. */
 const OUR_MARKS = /[🚫🟢🟡🔴]/gu;
@@ -239,7 +242,7 @@ const SCOPE_DOMAIN = "domain";
 /**
  * Unit: characters of a domain. Measured on Windows 11 at 100% (2026-11-10) with a ruler domain: a line of the group does not break
  * inside a domain, it shows 32 characters beside the score column and cuts the END, which is the part that matters; the closed choice box of a
- * 0.3/0.4 toast showed 27 after "Whole domain " and cut with no ellipsis (DOMAIN_CHOICE_MAX, still the Recent row's). Three quarters of each leaves room for wide letters. Past these the domain keeps
+ * 0.3/0.4 toast showed 27 after "Domain " and cut with no ellipsis (DOMAIN_CHOICE_MAX, still the Recent row's). Three quarters of each leaves room for wide letters. Past these the domain keeps
  * its end behind a mark. Since 2026-11-12 the domain is the toast's first line, which spans the full width, so 24 is on the safe side
  * there (not measured on that line).
  */
@@ -272,7 +275,7 @@ const NAME_COLUMNS_MIN = 4;
 
 /**
  * A long domain keeps its end, with a mark of its own: the end is what tells `paypal.com.attacker.test` from PayPal. Also the Recent
- * mail row's "Whole domain" choice (recent-mail.ts), with the toast's DOMAIN_CHOICE_MAX.
+ * mail row's "Domain" choice (recent-mail.ts), with the toast's DOMAIN_CHOICE_MAX.
  */
 export function domainTail(domain: string, max: number): string {
   if (domain.length <= max) return domain;
@@ -448,7 +451,7 @@ function textLines(toast: MailToast): string {
 /**
  * What this toast does not offer, in the small line (a toast button cannot be greyed out). The domain is left out because of the
  * sender (a free-mail domain, the person's own), so that half is not said of the mailbox. With "Block" and "Domain" both on the toast
- * nothing is said: "Domain" moves a whole domain to a folder, it is never refused at the server (0.3 needed a line for that, its
+ * nothing is said: "Domain" moves a whole domain to a folder, the toast never refuses one at the server (0.3 needed a line for that, its
  * "Block" took the choice of who).
  */
 function missingNote(toast: MailToast): string | null {
@@ -536,7 +539,8 @@ function stripLine(toast: MailToast, strips: ToastOptions["spamStrips"]): string
 /**
  * `<toast>` with one button per thing that can happen to this sender's future mail; the button says who as well as what (018).
  * A button says what it does and does it in one click: "Junk" and "Trash" keep the mail (K7) and "Mute" touches no mail (ADR 0016).
- * "Domain" moves the whole domain's mail to the person's default folder (Settings): a domain is never refused at the server. It is
+ * "Domain" moves the whole domain's mail to the person's default folder (Settings): the toast never refuses a
+ * domain at the server (the Senderban window and Recent mail do). It is
  * left out when the domain must not be blocked (a free-mail domain, the person's own). "Block" keeps no copy, so it takes two things
  * to be on the toast: a server that can refuse the sender, and the person's own switch on the Settings page (ADR 0008: off by default,
  * so nobody refuses mail by a slip on a button they never asked for). It is the one red button. At most VISIBLE_BUTTONS_MAX buttons
@@ -561,10 +565,12 @@ export function buildMailToastXml(toast: MailToast, options: ToastOptions = {}):
     `<visual><binding template="ToastGeneric">${lines}${logo}${noteLine(note)}${strip}</binding></visual>${stay.sound}`;
   const button = (act: ButtonAct, extra = ""): string =>
     `<action content="${BUTTON_LABELS[act]}" arguments="${args(act, toast, options.signer)}" activationType="foreground"${extra}/>`;
-  // A Gmail filter has one effect, so its toast has no "Junk", no "Domain" and no "Block": a Gmail filter takes single addresses.
-  // `blockPending` holds a Gmail account to Trash whatever the click says.
+  // A Gmail filter has one effect, so its toast has no "Junk" and no "Block". "Domain" is a rule on the other accounts, with this
+  // one sender on Gmail, and the note says so. `blockPending` holds a Gmail account to Trash whatever the click says.
   if (toast.trashOnly === true) {
-    return `${open}${visual(GMAIL_MISSING_NOTE)}<actions>${button("trash")}${button(QUIET_CHOICE)}</actions></toast>`;
+    const [gmailNote, domainButton] =
+      toast.domain === null ? [GMAIL_MISSING_NOTE, ""] : [GMAIL_DOMAIN_NOTE, button("domain")];
+    return `${open}${visual(gmailNote)}<actions>${button("trash")}${domainButton}${button(QUIET_CHOICE)}</actions></toast>`;
   }
   const visible = [
     button("junk"),

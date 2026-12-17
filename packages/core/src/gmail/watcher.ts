@@ -1,6 +1,8 @@
 import { AdapterError } from "../adapter.js";
 import type { AdapterErrorCode } from "../adapter.js";
 import type { Gate } from "../gate.js";
+import { SentTicker } from "../sent/ticker.js";
+import type { SentTickerOptions } from "../sent/ticker.js";
 import { PollLoop, classifyPollError } from "../watcher/poll-loop.js";
 import type { PollBackoffDetail, PollContext, PollState } from "../watcher/poll-loop.js";
 import { DEFAULT_MAX_PER_DRAIN, keptFromName, sanitizeSubject } from "../watcher/watcher.js";
@@ -115,6 +117,11 @@ export interface GmailWatcherOptions {
   /** Shared by every watcher of the device; bounds simultaneous polls. Unlimited when absent. */
   readonly gate?: Gate;
   readonly maxPerDrain?: number;
+  /**
+   * The Sent reader ("you wrote to someone you blocked", .task/sent-unblock.md S5e): read on every fifth poll, inside the poll's own
+   * turn and deadline. Its failure never fails the poll. Absent: Sent is not read.
+   */
+  readonly sent?: Pick<SentTickerOptions, "read" | "onReport" | "every">;
   /** Injectable for tests; returns [0, 1). */
   readonly random?: () => number;
   readonly now?: () => number;
@@ -144,6 +151,7 @@ export class GmailWatcher {
   readonly #maxPerDrain: number;
   readonly #now: () => number;
   readonly #loop: PollLoop<PollSummary>;
+  readonly #sent: SentTicker | null;
   #consumerErrors = 0;
   readonly #announced = new Set<string>();
   readonly #attempts = new Map<string, { tries: number; since: number }>();
@@ -155,6 +163,13 @@ export class GmailWatcher {
       Math.max(1, Math.floor(options.maxPerDrain ?? DEFAULT_MAX_PER_DRAIN)),
     );
     this.#now = options.now ?? Date.now;
+    this.#sent =
+      options.sent === undefined
+        ? null
+        : new SentTicker({
+            ...options.sent,
+            ...(options.now === undefined ? {} : { now: options.now }),
+          });
     this.#loop = new PollLoop<PollSummary>({
       timing: {
         poll: GMAIL_POLL,
@@ -183,6 +198,8 @@ export class GmailWatcher {
       },
       onStop: () => {
         this.#attempts.clear();
+        // A new run of the watcher takes a new baseline in the Sent reader: the turn count starts with it.
+        this.#sent?.reset();
       },
       ...(options.gate === undefined ? {} : { gate: options.gate }),
       ...(options.random === undefined ? {} : { random: options.random }),
@@ -252,6 +269,14 @@ export class GmailWatcher {
   }
 
   async #pollOnce(context: PollContext): Promise<PollSummary> {
+    const startedAt = this.#now();
+    const summary = await this.#pollInbox(context);
+    // After the INBOX poll, and only when it did not throw: a poll that backs off does not add a Sent read to the retry.
+    if (this.#sent !== null && context.alive()) await this.#sent.turn(context.signal, startedAt);
+    return summary;
+  }
+
+  async #pollInbox(context: PollContext): Promise<PollSummary> {
     const { signal } = context;
     const { accountId, client, cursors } = this.#options;
     const stored = cursors.get(accountId);

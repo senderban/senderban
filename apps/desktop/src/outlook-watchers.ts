@@ -1,4 +1,4 @@
-import { OutlookWatcher } from "@senderban/core";
+import { GraphSentReader, OutlookWatcher } from "@senderban/core";
 import type { Gate, OutlookCursorStore, OutlookGap, OwnMail } from "@senderban/core";
 import { blockableDomain } from "@senderban/core";
 import { createMailWatchers } from "./mail-watchers.js";
@@ -56,6 +56,10 @@ export function createOutlookWatchers(deps: OutlookWatchersDeps): MailWatchers {
               : null,
           rejectsAtServer: false,
         };
+      },
+      sentRead: (lane) => {
+        const reader = new GraphSentReader(lane.sent);
+        return (signal) => reader.read(signal);
       },
       forgetCursor: (laneId) => {
         deps.cursors.delete(laneId);

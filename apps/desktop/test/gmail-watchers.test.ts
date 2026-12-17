@@ -11,6 +11,8 @@ import {
   createGmailWatchers,
   subjectLine,
 } from "../src/gmail-watchers.js";
+import { createSentUnblock } from "../src/sent-unblock.js";
+import type { SentUnblock } from "../src/sent-unblock.js";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -33,6 +35,7 @@ function setup(
   random = () => 0,
   isHeld?: (laneId: string) => boolean,
   isOwn?: (address: string) => boolean,
+  sentUnblock?: SentUnblock,
 ) {
   const fake = new FakeGmail();
   const refresh = vi.fn(() =>
@@ -58,6 +61,7 @@ function setup(
   const trayStates: [string, string][] = [];
   const watchers = createGmailWatchers({
     lanes: built.lanes,
+    toastDomain: () => null,
     cursors: store.gmailCursors,
     gate: createGate(5),
     pending,
@@ -65,6 +69,7 @@ function setup(
     notice: (title, body) => void notices.push({ title, body }),
     ...(isHeld === undefined ? {} : { isHeld }),
     ...(isOwn === undefined ? {} : { isOwn }),
+    ...(sentUnblock === undefined ? {} : { sentUnblock }),
     labelOf: (laneId) => `${laneId} (Gmail)`,
     onState: (laneId, state) => void trayStates.push([laneId, state]),
     log,
@@ -435,5 +440,36 @@ describe("createGmailWatchers: lifecycle", () => {
     t.fake.deliver({ from: "a@x.example" });
     await tick(5 * MINUTE);
     expect(t.shown).toHaveLength(0);
+  });
+});
+
+describe("createGmailWatchers: the Sent reader", () => {
+  const sentUnblock = (active: boolean) =>
+    createSentUnblock({
+      list: () => [],
+      own: () => ({ addresses: new Set<string>(), domains: new Set<string>() }),
+      isTrusted: () => false,
+      dismissed: () => new Set(),
+      show: () => undefined,
+      active: () => active,
+      log: () => undefined,
+    });
+  const sentCalls = (t: ReturnType<typeof setup>) =>
+    t.fake.calls.filter((c) => new URL(c.url).searchParams.get("labelIds") === "SENT");
+
+  it("asks Gmail nothing about Sent while the feature is off or nothing is blocked", async () => {
+    const t = setup(["g1"], () => 0, undefined, undefined, sentUnblock(false));
+    await started(t);
+    await tick(11 * MINUTE);
+    expect(sentCalls(t)).toEqual([]);
+    t.watchers.stop();
+  });
+
+  it("lists Sent once it is on", async () => {
+    const t = setup(["g1"], () => 0, undefined, undefined, sentUnblock(true));
+    await started(t);
+    await tick(11 * MINUTE);
+    expect(sentCalls(t).length).toBeGreaterThan(0);
+    t.watchers.stop();
   });
 });

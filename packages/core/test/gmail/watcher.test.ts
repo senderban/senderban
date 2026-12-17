@@ -440,6 +440,8 @@ describe("GmailWatcher: failures", () => {
         readAllAccountsDay: 150_000,
         recentPerAccountDay: 2_050,
         recentAllAccountsDay: 50_000,
+        sentPerAccountDay: 3_000,
+        sentAllAccountsDay: 150_000,
       },
     });
     const t = setup({ budgets });
@@ -775,6 +777,8 @@ describe("GmailWatcher: bounded memory", () => {
         readAllAccountsDay: 10_000_000,
         recentPerAccountDay: 10_000_000,
         recentAllAccountsDay: 10_000_000,
+        sentPerAccountDay: 10_000_000,
+        sentAllAccountsDay: 10_000_000,
       },
     });
     const t = setup({ maxPerDrain: 25, budgets });

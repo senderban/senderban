@@ -105,8 +105,8 @@
               server's X-Spam-Score header. From version 0.3.3 also, on IMAP accounts, the time the
               server received the message, to tell new mail from mail moved back to the inbox; the
               diagnostic log keeps it as an age. An IMAP server's message envelope also carries the
-              recipients; Senderban does not use or keep them. Senderban never reads or downloads
-              message bodies or attachments.
+              recipients of incoming mail; Senderban does not use or keep them. Senderban never
+              reads or downloads message bodies or attachments.
             </li>
             <li>
               <strong>Sender and subject of recent mail.</strong> From version 0.4.0, when you open
@@ -117,6 +117,19 @@
               memory until the page reads again or closes. They are never written to disk, never to
               the log beyond the sender's domain of a click, and go nowhere else. Nothing is read
               for this page until you open it.
+            </li>
+            <li>
+              <strong>Recipients of mail you send.</strong> From version 0.4.3, and only after you
+              turn it on (Senderban asks once; Settings has the switch), the To, Cc and Bcc
+              addresses, the send time and the Auto-Submitted header of new mail in your Sent
+              folder, read on your device and compared with your block list, so that Senderban can
+              unblock an address you wrote to in To (with Undo) and ask about the rest. Nothing is
+              read while it is off or while nothing is blocked, and mail sent before you turned it
+              on is not looked at. They are kept in memory only, never in the log (it keeps the
+              domain), and go nowhere else. When you press Keep blocked or Undo, that one recipient
+              address is written to a file on your device so it is not unblocked or asked about
+              again. On an IMAP account this is a short second sign-in to the Sent folder after you
+              send mail. No subject, body or attachment of sent mail is read.
             </li>
             <li>
               <strong>MXroute API key (optional).</strong> Encrypted the same way, on your device
@@ -156,7 +169,9 @@
               <strong>View your email message metadata (gmail.metadata).</strong> To learn that new
               mail arrived and to show its sender and subject in the notification, and, when you
               open the Recent mail page, to list the sender, subject and time of your 10 newest
-              Inbox messages. This permission does not give access to message bodies.
+              Inbox messages; and to read the recipients (To, Cc, Bcc) and send time of new mail in
+              your Sent folder, on your device, to unblock someone you wrote to (only once you turn
+              it on). This permission does not give access to message bodies.
             </li>
             <li>
               <strong>Manage your basic mail settings (gmail.settings.basic).</strong> To list,
@@ -209,9 +224,10 @@
             <li>
               <strong>Mail.ReadBasic.</strong> To find your Junk folder, and to read the sender,
               subject and time of new mail in your Inbox so the notification can offer to block the
-              sender, and of your 10 newest Inbox messages when you open the Recent mail page. They
-              are read on your device and shown there; they are not stored and go nowhere else. This
-              permission does not reach the body of a mail or its attachments.
+              sender, and of your 10 newest Inbox messages when you open the Recent mail page; and
+              the recipients and send time of new mail in Sent Items, to unblock someone you wrote
+              to (only once you turn it on). They are read on your device; they are not stored and
+              go nowhere else. This permission does not reach the body of a mail or its attachments.
             </li>
             <li><strong>User.Read.</strong> To learn your mail address.</li>
           </ul>

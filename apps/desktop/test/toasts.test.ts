@@ -206,7 +206,7 @@ describe("the person's settings", () => {
       t.choose.mockImplementation(() => Promise.reject(new Error("boom")));
       expect(await t.toasts.answer(ID, "address", "junk")).toEqual({
         tone: "error",
-        text: "Something went wrong. See the log.",
+        text: "Failed. See the log.",
       });
       expect(t.onError).toHaveBeenCalledWith("toast:choose", expect.any(Error));
     });

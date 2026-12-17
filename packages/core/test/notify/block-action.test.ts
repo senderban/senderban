@@ -4,6 +4,7 @@ import {
   blockableDomain,
   canRejectSender,
   coverLookup,
+  coveringEntries,
   coveringEntry,
   isOwnEntry,
   isOwnMailbox,
@@ -23,6 +24,7 @@ function setup(
     existing?: BlockEntry[];
     ownDomains?: string[];
     ownAddresses?: string[];
+    held?: "trusted" | "muted" | "unreadable";
   } = {},
 ) {
   const outcome = options.outcome ?? { accountId: "a", status: "applied", applied: 1, failed: 0 };
@@ -41,6 +43,7 @@ function setup(
   const verify = vi.fn(() => Promise.resolve(check));
   const requestSync = vi.fn();
   const deps: BlockActionDeps = {
+    held: () => options.held ?? null,
     pending,
     store: { add, list },
     engine: { sync, requestSync, verify },
@@ -157,6 +160,34 @@ describe("blockPending for the person's own mail", () => {
   });
 });
 
+describe("blockPending while the Trusted senders list cannot be read", () => {
+  it("refuses, says why, and writes nothing, whatever the scope", async () => {
+    for (const scope of ["address", "domain"] as const) {
+      const run = setup({ held: "unreadable" });
+      const result = await blockPending(run.deps, ID, scope, "junk");
+      expect(result).toMatchObject({ status: "refused" });
+      expect((result as { detail: string }).detail).toContain(
+        "Trusted senders list could not be read",
+      );
+      expect(run.add).not.toHaveBeenCalled();
+      expect(run.sync).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("blockPending on a held sender", () => {
+  it("writes nothing for a trusted or a muted sender, whatever the action or the scope", async () => {
+    for (const held of ["trusted", "muted"] as const) {
+      for (const scope of ["address", "domain"] as const) {
+        const run = setup({ held });
+        const result = await blockPending(run.deps, ID, scope, "junk");
+        expect(result.status).toBe("refused");
+        expect(run.add).not.toHaveBeenCalled();
+      }
+    }
+  });
+});
+
 describe("blockPending action", () => {
   it("files into Junk unless Trash is chosen", async () => {
     const junk = setup();
@@ -189,9 +220,81 @@ describe("blockPending for an account that takes Trash and single addresses only
     }
   });
 
-  it("refuses a whole-domain click and writes nothing", async () => {
+  it("keeps the asked action for the domain and lists this sender with it on a whole-domain click (the domain is not Trash on other accounts)", async () => {
     const run = setup();
-    const result = await blockPending({ ...run.deps, trashOnlyAccount: onlyA }, ID, "domain");
+    const result = await blockPending(
+      { ...run.deps, trashOnlyAccount: onlyA },
+      ID,
+      "domain",
+      "junk",
+    );
+    expect(result).toMatchObject({
+      status: "blocked",
+      target: "news.example.com",
+      action: "junk",
+      gmailSenderOnly: true,
+    });
+    expect(run.add.mock.calls.map(([e]) => e)).toEqual([
+      expect.objectContaining({ match: "subdomains", value: "news.example.com", action: "junk" }),
+      expect.objectContaining({
+        match: "exactAddress",
+        value: "spam@news.example.com",
+        action: "junk",
+      }),
+    ]);
+  });
+
+  it("still lists this sender when the domain is already on the list with another action, and reports the domain's action", async () => {
+    const run = setup({
+      existing: [
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          match: "subdomains",
+          value: "news.example.com",
+          action: "reject",
+          createdAt: "2026-10-25T00:00:00.000Z",
+        },
+      ],
+    });
+    const result = await blockPending(
+      { ...run.deps, trashOnlyAccount: onlyA },
+      ID,
+      "domain",
+      "junk",
+    );
+    expect(result).toMatchObject({
+      status: "blocked",
+      action: "reject",
+      gmailSenderOnly: true,
+    });
+    expect(run.add).toHaveBeenCalledTimes(2);
+    expect(run.add.mock.calls[1]?.[0]).toMatchObject({
+      match: "exactAddress",
+      value: "spam@news.example.com",
+      action: "reject",
+    });
+    expect(run.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds the sender too on another account's domain click, and nothing extra without a Gmail account", async () => {
+    const run = setup();
+    const result = await blockPending(
+      { ...run.deps, trashOnlyAccount: (id) => id === "b" },
+      ID,
+      "domain",
+      "junk",
+    );
+    expect(result).toMatchObject({ status: "blocked", gmailSenderOnly: true });
+    expect(run.add).toHaveBeenCalledTimes(2);
+    const plain = setup();
+    const without = await blockPending(plain.deps, ID, "domain", "junk");
+    expect(without).not.toHaveProperty("gmailSenderOnly");
+    expect(plain.add).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a whole-domain click where every account is Gmail and writes nothing", async () => {
+    const run = setup();
+    const result = await blockPending({ ...run.deps, trashOnlyAccount: () => true }, ID, "domain");
     expect(result).toEqual({
       status: "refused",
       detail: "a Gmail filter takes single addresses only",
@@ -286,12 +389,24 @@ describe("blockPending when a rule already exists", () => {
     expect(add).toHaveBeenCalledWith(expect.objectContaining({ action: "reject" }));
   });
 
-  it("never stores a whole domain as a reject entry, whatever the caller passes", async () => {
+  it("stores a whole domain as a reject entry", async () => {
     const { deps, add } = setup();
     const result = await blockPending(deps, ID, "domain", "reject");
-    expect(result).toMatchObject({ status: "refused" });
-    expect(add).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "blocked" });
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({ match: "subdomains", action: "reject" }),
+    );
   });
+
+  it.each(["someone@gmail.com", "someone@hotmail.com"])(
+    "never refuses the whole free-mail domain of %s",
+    async (sender) => {
+      const { deps, add } = setup({ sender });
+      const result = await blockPending(deps, ID, "domain", "reject");
+      expect(result).toMatchObject({ status: "refused" });
+      expect(add).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not report Trash for an address that is already refused, because its backup rule is Junk", async () => {
     const { deps, add } = setup({
@@ -527,6 +642,32 @@ describe("coveringEntry", () => {
     expect(
       coveringEntry([entry("subdomains", "own.example", OLD)], "x@own.example", own),
     ).toBeNull();
+  });
+});
+
+describe("coveringEntries", () => {
+  const entry = (match: BlockEntry["match"], value: string): BlockEntry => ({
+    id: ID,
+    match,
+    value,
+    action: "reject",
+    createdAt: "2026-12-14T10:00:00.000Z",
+  });
+
+  it("gives every entry that reaches the sender, address and domains, and nothing else", () => {
+    const address = entry("exactAddress", "g@a.spam.example");
+    const exact = entry("exactDomain", "a.spam.example");
+    const parent = entry("subdomains", "spam.example");
+    const other = entry("exactAddress", "h@a.spam.example");
+    const lookalike = entry("subdomains", "notspam.example");
+    expect(
+      coveringEntries([address, exact, parent, other, lookalike], "g@a.spam.example", NOBODY),
+    ).toEqual([address, exact, parent]);
+  });
+
+  it("leaves out an entry over the person's own mail", () => {
+    const own = { domains: new Set(["own.example"]), addresses: new Set<string>() };
+    expect(coveringEntries([entry("subdomains", "own.example")], "x@own.example", own)).toEqual([]);
   });
 });
 

@@ -34,9 +34,9 @@ export const HISTORY_PAGE_SIZE = 100;
 /** Headers one message answer may carry before it is not trusted. Unit: headers. We ask for `From` and `Subject` only, so more than a few is abuse. */
 export const MESSAGE_HEADERS_MAX = 50;
 /** One header name. Unit: characters (RFC 5322 does not cap it; the one we ask for is 4 to 7). */
-const HEADER_NAME_MAX_CHARS = 128;
+export const HEADER_NAME_MAX_CHARS = 128;
 /** One header value. Unit: characters. A subject longer than the 998-character line limit is padding; it is read bounded and the display cuts it to 200. */
-const HEADER_VALUE_MAX_CHARS = 8_192;
+export const HEADER_VALUE_MAX_CHARS = 8_192;
 
 export interface HistoryMessage {
   readonly id: string;

@@ -52,6 +52,22 @@ describe("QuietStore", () => {
     expect([...second.entries]).toEqual(["news@other.example"]);
   });
 
+  it("takes several values off in one write", async () => {
+    const store = new QuietStore(path);
+    await store.add("a@deals.example");
+    await store.add("deals.example");
+    await store.add("keep.example");
+    const before = readFileSync(path, "utf8");
+    expect(await store.removeMany(["a@deals.example", "deals.example", "never.example"])).toBe(
+      true,
+    );
+    expect([...store.entries]).toEqual(["keep.example"]);
+    expect(readFileSync(path, "utf8")).not.toBe(before);
+    rmSync(path);
+    await store.removeMany(["never.example", "other.example"]);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("writes nothing for a value it already holds or does not hold", async () => {
     const store = new QuietStore(path);
     await store.add("deals.example");
@@ -139,6 +155,58 @@ describe("QuietStore", () => {
     rmSync(path, { recursive: true });
     writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
     expect(await store.add("new.example")).toBe(true);
+    expect([...store.entries]).toEqual(["kept.example", "new.example"]);
+  });
+
+  it("says it is not readable while the file is locked, and reads it again with retry", async () => {
+    writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
+    held.busy = 3;
+    const onUnreadable = vi.fn();
+    const store = new QuietStore(path, 1);
+    await store.load(onUnreadable);
+    expect(onUnreadable).toHaveBeenCalledWith("locked");
+    expect(store.readable).toBe(false);
+    expect(store.entries.size).toBe(0);
+    // The next read works: the lock is gone.
+    expect(await store.retry()).toBe(true);
+    expect(store.readable).toBe(true);
+    expect([...store.entries]).toEqual(["kept.example"]);
+  });
+
+  it("stays not readable when retry meets the lock again, and a readable list needs no read", async () => {
+    mkdirSync(path);
+    const store = new QuietStore(path, 1);
+    await store.load(vi.fn());
+    expect(await store.retry()).toBe(false);
+    expect(store.readable).toBe(false);
+    const fine = new QuietStore(join(dir, "other.json"), 1);
+    await fine.load(vi.fn());
+    expect(fine.readable).toBe(true);
+    expect(await fine.retry()).toBe(true);
+  });
+
+  it("reads a locked file three times at most per retry, then gives up until the next click", async () => {
+    writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
+    held.busy = 3;
+    const store = new QuietStore(path, 1);
+    await store.load(vi.fn());
+    // Still locked: the retry makes its three reads (the mock counts down) and stops; nothing runs on its own afterwards.
+    held.busy = 10;
+    expect(await store.retry()).toBe(false);
+    expect(held.busy).toBe(7);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(held.busy).toBe(7);
+    held.busy = 0;
+  });
+
+  it("runs retry in line with a write, so the two never race", async () => {
+    writeFileSync(path, JSON.stringify({ version: 2, entries: [{ value: "kept.example" }] }));
+    held.busy = 3;
+    const store = new QuietStore(path, 1);
+    await store.load(vi.fn());
+    const [retried, added] = await Promise.all([store.retry(), store.add("new.example")]);
+    expect(retried).toBe(true);
+    expect(added).toBe(true);
     expect([...store.entries]).toEqual(["kept.example", "new.example"]);
   });
 });

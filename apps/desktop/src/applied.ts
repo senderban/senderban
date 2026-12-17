@@ -101,10 +101,29 @@ export function stillCoveredNote(cover: Pick<BlockEntry, "value" | "action"> | n
   return ` Its mail still goes to ${folder} through the rule for ${cover.value}.`;
 }
 
-/** The bracket in the "not up to date" notice. A code alone tells a person nothing where the cause is theirs to fix. */
-export function unsyncedReason(outcome: SyncOutcome): string {
-  if (outcome.status !== "failed") return "some changes failed";
-  return outcome.message === NO_STARTTLS_MESSAGE
-    ? "the server is not offering encryption, so no password was sent"
-    : outcome.code;
+/**
+ * The other way round: after a domain's Unblock, the addresses under it that are still listed (a domain block lists the clicked
+ * sender too where Gmail is connected), or nothing.
+ */
+export function stillListedNote(list: readonly BlockEntry[], domain: string): string {
+  const left = list.filter((e) => {
+    if (e.match !== "exactAddress") return false;
+    const its = e.value.slice(e.value.lastIndexOf("@") + 1);
+    return its === domain || its.endsWith(`.${domain}`);
+  });
+  const [first] = left;
+  if (first === undefined) return "";
+  return left.length === 1
+    ? ` ${first.value} is still blocked on its own.`
+    : ` ${String(left.length)} addresses under ${domain} are still blocked on their own.`;
+}
+
+/**
+ * The cause in the "Not synced" notice, only where it is the person's to fix: a code alone tells them nothing, and the log has it
+ * (.task/popup-minimal.md). Null otherwise.
+ */
+export function unsyncedReason(outcome: SyncOutcome): string | null {
+  return outcome.status === "failed" && outcome.message === NO_STARTTLS_MESSAGE
+    ? "The server offers no encryption, so no password was sent."
+    : null;
 }

@@ -3,8 +3,10 @@ import { HELP_LINKS, HELP_TARGETS, HelpTargetSchema } from "../src/help.js";
 
 describe("Help links", () => {
   it("are https addresses on the project's own hosts, with no credentials or port", () => {
-    const { startup, ...pages } = HELP_LINKS;
+    const { startup, review, star, ...pages } = HELP_LINKS;
     expect(startup).toBe("ms-settings:startupapps");
+    expect(review).toBe("ms-windows-store://review/?ProductId=9P73H1CNW9ZP");
+    expect(star).toBe("https://github.com/senderban/senderban");
     for (const link of Object.values(pages)) {
       const url = new URL(link);
       expect(url.protocol).toBe("https:");

@@ -63,14 +63,10 @@ function drawCard(card) {
 
   for (const button of node.querySelectorAll("[data-act]")) {
     const act = button.dataset.act;
-    button.hidden = act !== "mute" && !card.acts.includes(act);
+    button.hidden = act !== "mute" && act !== "trust" && !card.acts.includes(act);
     button.disabled = card.phase !== "idle";
   }
   node.dataset.phase = card.phase;
-  // The key is a UUID (main's schema), so the id is unique on the page and safe as an attribute.
-  const blockNote = node.querySelector(".block-note");
-  blockNote.id = `block-note-${card.key}`;
-  node.querySelector('[data-act="reject"]').setAttribute("aria-describedby", blockNote.id);
 
   const outcome = node.querySelector(".outcome");
   const scope = node.querySelector(".scope");
@@ -84,18 +80,51 @@ function drawCard(card) {
     outcome.textContent = `${MARK[card.result.tone] ?? ""}${card.result.text}`;
   } else {
     outcome.hidden = true;
+    scope.hidden = card.trusted;
+    buttons.hidden = card.trusted;
   }
-  syncBlock(node);
   return node;
 }
 
-// A whole domain is never refused at the server: while it is chosen, "Block" stays in its place greyed out, with a short note.
-function syncBlock(node) {
-  const block = node.querySelector('[data-act="reject"]');
-  const idle = node.dataset.phase === "idle";
-  const domainChosen = node.querySelector(".domain-tile input:checked") !== null;
-  block.disabled = !idle || domainChosen;
-  node.querySelector(".block-note").hidden = block.hidden || !idle || !domainChosen;
+// The "You wrote to someone you blocked" card: main's text only, one button per choice main offered (textContent, no markup).
+function drawSent(card) {
+  const node = document.getElementById("sent-template").content.firstElementChild.cloneNode(true);
+  node.dataset.key = card.key;
+  node.dataset.kind = "sent";
+  node.setAttribute("aria-label", card.title);
+  text(node, ".headline", card.title);
+  text(node, ".question", card.question);
+  // The consent card names no one: no "To" row.
+  node.querySelector(".facts").hidden = card.address === null;
+  text(node, ".address", card.address ?? "");
+
+  const note = node.querySelector(".note");
+  note.hidden = card.note === null;
+  note.textContent = card.note ?? "";
+
+  const buttons = node.querySelector(".buttons");
+  card.choices.forEach((choice, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = index === 0 ? "btn primary" : "btn";
+    button.dataset.choice = choice.id;
+    button.textContent = choice.label;
+    button.disabled = card.phase !== "idle";
+    buttons.append(button);
+  });
+  node.dataset.phase = card.phase;
+
+  const outcome = node.querySelector(".outcome");
+  if (card.phase === "working") {
+    outcome.textContent = "Working…";
+  } else if (card.phase === "done" && card.result !== null) {
+    buttons.hidden = true;
+    outcome.dataset.tone = card.result.tone;
+    outcome.textContent = `${MARK[card.result.tone] ?? ""}${card.result.text}`;
+  } else {
+    outcome.hidden = true;
+  }
+  return node;
 }
 
 // A redraw keeps the choice a person made on a card that is still there.
@@ -111,6 +140,7 @@ function chosenScopes() {
 api.onView((view) => {
   const chosen = chosenScopes();
   const nodes = view.cards.map((card) => {
+    if (card.kind === "sent") return drawSent(card);
     const node = drawCard(card);
     const value = chosen.get(card.key);
     if (value !== undefined) {
@@ -118,19 +148,10 @@ api.onView((view) => {
         `.scope input[value="${value === "domain" ? "domain" : "address"}"]`,
       );
       if (input !== null && !input.disabled) input.checked = true;
-      syncBlock(node);
     }
     return node;
   });
   stack.replaceChildren(...nodes);
-  reportSize();
-});
-
-// The note under the buttons comes and goes with the choice: the window is sized again.
-stack.addEventListener("change", (event) => {
-  const card = event.target.closest(".card");
-  if (card === null) return;
-  syncBlock(card);
   reportSize();
 });
 
@@ -142,6 +163,13 @@ stack.addEventListener("click", (event) => {
     send({ type: "close", card: key });
     return;
   }
+  const choice = event.target.closest("[data-choice]");
+  if (choice !== null) {
+    if (!choice.disabled) send({ type: "sent", card: key, choice: choice.dataset.choice });
+    return;
+  }
+  // The sent-mail question has no body to open: nothing Recent mail shows belongs to it.
+  if (card.dataset.kind === "sent") return;
   const button = event.target.closest("[data-act]");
   if (button !== null) {
     if (button.disabled) return;

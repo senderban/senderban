@@ -19,6 +19,7 @@ import {
   SPAM_MEDIUM,
   buildMailToastXml,
   createActivationSigner,
+  GMAIL_DOMAIN_NOTE,
   fromLine,
   senderDisplayName,
   escapeXml,
@@ -307,14 +308,19 @@ describe("buildMailToastXml", () => {
     expect(xml).not.toContain("<selection");
     // Red is for the one button that keeps no copy: a Gmail toast has none.
     expect(xml).not.toContain("hint-buttonStyle");
-    // Even if a caller asks for the server or the domain, a trash-only toast does not show them.
-    const asked = buildMailToastXml(
-      toast({ trashOnly: true, rejectsAtServer: true, domain: "example.com" }),
-      ON,
-    );
+    // Even if a caller asks for the server, a trash-only toast does not show it.
+    const asked = buildMailToastXml(toast({ trashOnly: true, rejectsAtServer: true }), ON);
     expect(asked).not.toContain("act=reject");
     expect(asked).not.toContain("act=junk");
     expect(asked).not.toContain("<input");
+  });
+
+  it('adds "Domain" to a Gmail toast where another account can carry the domain, and says what Gmail gets', () => {
+    const xml = buildMailToastXml(toast({ trashOnly: true, domain: "example.com" }), ON);
+    expect(xml).toContain('content="Domain"');
+    expect(xml).toContain(GMAIL_DOMAIN_NOTE);
+    expect(xml).not.toContain("act=junk");
+    expect(xml).not.toContain("act=reject");
   });
 
   it("reads a click on the Gmail Trash button as this sender (blockPending holds it to Trash)", () => {
