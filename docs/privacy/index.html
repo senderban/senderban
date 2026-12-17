@@ -57,8 +57,9 @@
         <h1>Privacy policy</h1>
         <p class="lead">Senderban runs on your device. We never receive your mail data.</p>
         <p class="policy-status">
-          <strong>Effective 1 December 2026.</strong> Senderban is an early-release, open-source
-          Windows app (<a href="/">senderban.com</a>). This policy describes the code in
+          <strong>Effective 1 December 2026, updated 17 December 2026.</strong> Senderban is an
+          early-release, open-source Windows app (<a href="/">senderban.com</a>). This policy
+          describes the code in
           <a href="https://github.com/senderban/senderban">the public repository</a>, so you can
           check every statement against it.
         </p>
@@ -225,6 +226,53 @@
             account.live.com/consent/Manage (personal account) or myapps.microsoft.com (work or
             school account).
           </p>
+
+          <h2>How your data is protected</h2>
+          <p>
+            Sensitive data here means your mail passwords, the Google and Microsoft tokens, the
+            MXroute API key, your own OAuth client secret if you use one, and the sender and subject
+            lines the app reads. Senderban protects them as follows:
+          </p>
+          <ul>
+            <li>
+              <strong>Encrypted at rest.</strong> Passwords, refresh tokens, the MXroute API key and
+              a client secret are encrypted with a key protected by Windows DPAPI (through
+              Electron's safeStorage), which ties them to your Windows user on your device. If that
+              encryption is not available, the app refuses to store them. Access tokens are kept in
+              memory only and are never written to disk.
+            </li>
+            <li>
+              <strong>Encrypted in transit.</strong> Google, Microsoft and MXroute are reached only
+              over HTTPS; the sign-in answer comes back to the app on your own device (localhost)
+              and does not cross the network. IMAP is spoken only over TLS (implicit TLS, or
+              STARTTLS that is required, never optional), and ManageSieve only after STARTTLS with
+              TLS 1.2 or newer: if a server does not offer it, the app does not send your password.
+              Server certificates are verified.
+            </li>
+            <li>
+              <strong>Kept to the minimum.</strong> The app asks for the narrowest permissions that
+              do the job, never reads message bodies or attachments, keeps recent-mail lines in
+              memory only for a short time, and writes no passwords, tokens or subject lines to its
+              log.
+            </li>
+            <li>
+              <strong>No copy with us.</strong> There is no Senderban server, so no database of
+              users or mail exists for anyone to breach, and no person at Senderban can see your
+              data.
+            </li>
+            <li>
+              <strong>A hardened app.</strong> The app's windows run sandboxed, isolated from the
+              rest of the app, and load no remote content. Each release is built from the public
+              source by a public GitHub workflow, and the installer on GitHub carries a
+              build-provenance attestation you can verify.
+            </li>
+            <li>
+              <strong>Security problems.</strong> Report them privately as described in the
+              <a href="https://github.com/senderban/senderban/blob/main/SECURITY.md"
+                >security policy</a
+              >; a fix ships as a new release.
+            </li>
+          </ul>
 
           <h2>Keeping and deleting your data</h2>
           <ul>
