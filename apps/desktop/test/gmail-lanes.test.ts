@@ -18,6 +18,7 @@ import {
   createHeldLanes,
   gmailAlreadyBlockedText,
   gmailCover,
+  gmailSendersByDomain,
   gmailLogTag,
   skippedAfterDone,
   gmailMissNote,
@@ -393,6 +394,19 @@ describe("gmailCover", () => {
     expect(gmailCover(entry("subdomains", "spam.example", "junk"))).toBe("no");
     expect(gmailCover(entry("exactDomain", "spam.example", "trash"))).toBe("no");
     expect(gmailCover(entry("exactAddress", "-x@spam.example", "trash"))).toBe("no");
+  });
+});
+
+describe("gmailSendersByDomain", () => {
+  it("counts the listed addresses Gmail filters under each domain and its parents", () => {
+    const counts = gmailSendersByDomain([
+      entry("a@spam.example"),
+      entry("b@news.spam.example"),
+      { ...entry("spam.example"), match: "subdomains" },
+    ]);
+    expect(counts.get("spam.example")).toBe(2);
+    expect(counts.get("news.spam.example")).toBe(1);
+    expect(counts.get("example")).toBeUndefined();
   });
 });
 

@@ -16,7 +16,7 @@ export type UnblockResult =
   | { readonly status: "unblocked"; readonly accounts: readonly AccountUnblock[] };
 
 export interface UnblockDeps {
-  readonly store: Pick<Store, "remove">;
+  readonly store: Pick<Store, "removeMany">;
   readonly engine: Pick<SyncEngine, "sync" | "verify">;
   /** Every account on this device: the list is global, so each one must drop the rule. */
   readonly accountIds: readonly string[];
@@ -67,13 +67,21 @@ async function dropOn(deps: UnblockDeps, accountId: string): Promise<AccountUnbl
 }
 
 /**
- * Takes one entry off the block list and makes every account follow at once (not through the
+ * Takes one entry (or every entry reaching one sender) off the block list and makes every account follow at once (not through the
  * debounce: a person who pressed Unblock expects mail to flow now). Accounts run in parallel, each
  * on its own lane, so one that hangs does not hold up the others. An id that is not on the list
  * returns `unknown` and touches no provider.
  */
-export async function unblock(deps: UnblockDeps, entryId: string): Promise<UnblockResult> {
-  if (!isEntryId(entryId) || !deps.store.remove(entryId)) return { status: "unknown" };
+export async function unblock(
+  deps: UnblockDeps,
+  entryId: string | readonly string[],
+): Promise<UnblockResult> {
+  // All off the list first, then one round per account: an account never holds a half-unblocked sender between two rounds.
+  const ids = typeof entryId === "string" ? [entryId] : entryId;
+  // One transaction for all of them: a domain Trust can take off hundreds, and each delete as its own commit is a disk sync on main.
+  const valid = ids.filter((id) => isEntryId(id));
+  const removed = valid.length === 0 ? [] : deps.store.removeMany(valid);
+  if (removed.length === 0) return { status: "unknown" };
   const accounts = await Promise.all(deps.accountIds.map((id) => dropOn(deps, id)));
   return { status: "unblocked", accounts };
 }

@@ -25,7 +25,9 @@ gets **Don't ask again**, and a list keeps those senders in `quiet.json` beside 
 ## Why not the other ways
 
 - **Contacts:** not readable with the permissions Senderban has. Asking for them is a new scope and a new review.
-- **"I replied to this sender":** Senderban does not read it today. It would mean reading the Sent folder of every mailbox, not measured.
+- **"I replied to this sender":** not used to hide a notification. From 0.4.3 Senderban reads the recipients of new sent mail, but only to
+  act on a block the person wrote to (an address block comes off with Undo, a domain block is asked about) (`.task/sent-unblock.md`: every fifth poll on Gmail and Outlook, a short second sign-in on IMAP),
+  not to decide which new mail to announce.
 - **A spam score threshold:** Gmail gives no score, and unwanted newsletters may score low, so a threshold hides what the person wants to
   block. A mailbox can now have one as an extra (ADR 0017); it moves mail, it does not hide a notification.
 

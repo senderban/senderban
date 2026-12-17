@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { mailboxKey, validateDomain } from "../address.js";
-import { BlockEntrySchema, folderAction } from "../blocklist.js";
+import { BlockEntrySchema, folderAction, type MatchKind } from "../blocklist.js";
 import { canRefuseAtServer } from "../mxroute/client.js";
 import type { BlockAction, BlockEntry, Blocklist } from "../blocklist.js";
 import { isNotOffered } from "../freemail.js";
+import { isGmailMirrorable } from "../gmail/query.js";
 import type { Store } from "../store/store.js";
 import type { SyncEngine, SyncOutcome } from "../sync/engine.js";
 import type { PendingBlocks } from "./pending.js";
+import type { BlockHold } from "./trust.js";
 
 /** What the person chose in the popup: this mailbox, or the sender's whole domain (subdomains included). */
 export const BLOCK_SCOPES = ["address", "domain"] as const;
@@ -95,6 +97,11 @@ export interface BlockActionDeps {
   readonly newId?: () => string;
   /** Called as soon as the click is matched to its account, before any sync runs. */
   readonly onClaimed?: (accountId: string) => void;
+  /**
+   * Whether the block would reach a trusted or a muted sender (trust.ts), which refuses it. Required, so a caller cannot forget it:
+   * every entry is written here, so this is the one gate.
+   */
+  readonly held: (match: MatchKind, value: string) => BlockHold | null;
   /** The list holds the entry and the rounds are about to start: no lane is settled until its round reports. */
   readonly onListed?: () => void;
   /**
@@ -126,6 +133,8 @@ export type BlockResult =
       readonly accountId: string;
       /** Accounts that were only queued (debounced sync); their outcome arrives later. */
       readonly otherAccounts: number;
+      /** A domain block where a Gmail account holds only the clicked sender's address. */
+      readonly gmailSenderOnly?: true;
     }
   | {
       readonly status: "not-applied";
@@ -158,6 +167,15 @@ export function coveringEntry(list: Blocklist, sender: string, own: OwnMail): Bl
 }
 
 /**
+ * Every entry that reaches `sender` (its address, its domain, a parent domain), not one of the person's own: what an Unblock of
+ * that sender takes off, so its mail is delivered again and not still filed by another entry. One pass over the list; a Recent
+ * click asks it for one sender.
+ */
+export function coveringEntries(list: Blocklist, sender: string, own: OwnMail): BlockEntry[] {
+  return list.filter((entry) => covers(entry, "exactAddress", sender) && !isOwnEntry(entry, own));
+}
+
+/**
  * `coveringEntry(list, sender, own) !== null` for many senders against one list: built once in one pass, then each sender costs
  * its domain's labels, not the list. The Recent mail view marks up to 10 rows of each of 50 accounts against a list that can hold
  * 10,000 entries: 5 M checks on the main thread the other way.
@@ -183,6 +201,14 @@ export function coverLookup(list: Blocklist, own: OwnMail): (sender: string) => 
     return false;
   };
 }
+
+// Shown to the person after "Not blocked".
+const HELD_DETAIL = {
+  trusted: "it reaches a trusted sender. Remove it in Trusted senders first",
+  muted: "it reaches a muted sender. Remove it in Muted senders first",
+  unreadable:
+    "the Trusted senders list could not be read, so nothing is blocked until it can be. Close the program holding trusted.json, or restart Senderban",
+} as const;
 
 function describeSync(outcome: SyncOutcome): string | null {
   switch (outcome.status) {
@@ -214,7 +240,10 @@ export async function blockPending(
   const { accountId, sender } = claimed.block;
   deps.onClaimed?.(accountId);
   const trashOnly = deps.trashOnlyAccount?.(accountId) === true;
-  if (trashOnly && scope === "domain") {
+  // From a Gmail account the whole domain is a rule on the other accounts and this one sender on Gmail (ADR 0009 point 6):
+  // with no other account there is nothing a domain could reach.
+  const gmailListed = deps.accountIds.some((a) => deps.trashOnlyAccount?.(a) === true);
+  if (trashOnly && scope === "domain" && deps.accountIds.every((a) => deps.trashOnlyAccount?.(a))) {
     return { status: "refused", detail: "a Gmail filter takes single addresses only" };
   }
   // The list is global, so an own address blocked from one account would file the person's own mail away on every other
@@ -225,23 +254,22 @@ export async function blockPending(
   if (scope === "domain" && isOwnDomain(sender.slice(sender.lastIndexOf("@") + 1), deps.own)) {
     return { status: "refused", detail: "this domain would reach one of your own mail domains" };
   }
-  const action: BlockAction = trashOnly ? "trash" : requested;
+  // A Gmail filter can only trash, so a click from Gmail is Trash for the sender's own address; the whole domain (a rule on the other
+  // accounts, never on Gmail) keeps what was asked for, or an IMAP or Outlook account would file a whole company's mail into Trash.
+  const action: BlockAction = trashOnly && scope !== "domain" ? "trash" : requested;
   const target = scope === "domain" ? blockableDomain(sender, deps.own) : sender;
   if (target === null) {
     return { status: "refused", detail: "this domain cannot be blocked as a whole" };
   }
 
-  // A whole domain is never refused at the server (its reach on the blacklist is not measured): refuse here,
-  // whatever a caller passes, so a `reject` domain entry cannot be stored.
-  if (action === "reject" && scope === "domain") {
-    return { status: "refused", detail: "a whole domain cannot be refused at the server" };
-  }
-
-  if (action === "reject" && !canRejectSender(target, deps.own)) {
+  // A domain is already held to `blockableDomain` above (no free mail, no public suffix, none of the person's own).
+  if (action === "reject" && scope !== "domain" && !canRejectSender(target, deps.own)) {
     return { status: "refused", detail: "this address cannot be refused at the server" };
   }
 
   const match = scope === "domain" ? "subdomains" : "exactAddress";
+  const held = deps.held(match, target);
+  if (held !== null) return { status: "refused", detail: HELD_DETAIL[held] };
   // Junk rules (a `reject` entry is filed like Junk) are written first and each one stops, so Junk wins wherever
   // both would match. Say so instead of reporting a Trash rule that never fires.
   if (action === "trash") {
@@ -272,8 +300,26 @@ export async function blockPending(
     ...(source === undefined ? {} : { source }),
   });
   if (!added.ok) return { status: "refused", detail: added.reason };
-  if (!added.added && added.entry.action !== action) {
+  // A Gmail click goes on over a domain listed with another action: its own account still needs the sender's address.
+  if (!added.added && added.entry.action !== action && !(trashOnly && scope === "domain")) {
     return { status: "already-blocked", target, action: added.entry.action };
+  }
+  // What the entry does now: the asked action, or the one a domain already on the list has (a Gmail click goes on over it).
+  const listedAction = added.entry.action;
+  // A domain rule never reaches Gmail (a Gmail filter takes single addresses), so the clicked sender is listed too, with the domain's
+  // action (Gmail writes Trash for every entry whatever it says).
+  let reach: { readonly gmailSenderOnly?: true } = {};
+  if (scope === "domain" && gmailListed && isGmailMirrorable(sender)) {
+    const also = deps.store.add({
+      id: (deps.newId ?? randomUUID)(),
+      match: "exactAddress",
+      value: sender,
+      action:
+        listedAction === "reject" && !canRejectSender(sender, deps.own) ? "junk" : listedAction,
+      createdAt: (deps.now?.() ?? new Date()).toISOString(),
+      ...(source === undefined ? {} : { source }),
+    });
+    if (also.ok) reach = { gmailSenderOnly: true };
   }
 
   deps.onListed?.();
@@ -296,11 +342,12 @@ export async function blockPending(
     return {
       status: "blocked",
       target,
-      action,
+      action: listedAction,
       verified: false,
       detail: `${String(waiting)} change(s) still waiting for the next round`,
       accountId,
       otherAccounts,
+      ...reach,
     };
   }
   switch (check.status) {
@@ -308,31 +355,34 @@ export async function blockPending(
       return {
         status: "blocked",
         target,
-        action,
+        action: listedAction,
         verified: true,
         detail: "read back from the provider",
         accountId,
         otherAccounts,
+        ...reach,
       };
     case "drifted":
       return {
         status: "blocked",
         target,
-        action,
+        action: listedAction,
         verified: false,
         detail: `read-back differs: ${check.detail}`,
         accountId,
         otherAccounts,
+        ...reach,
       };
     case "failed":
       return {
         status: "blocked",
         target,
-        action,
+        action: listedAction,
         verified: false,
         detail: `rule written, read-back failed: ${check.code}`,
         accountId,
         otherAccounts,
+        ...reach,
       };
   }
 }

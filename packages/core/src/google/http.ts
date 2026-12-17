@@ -23,7 +23,9 @@ export interface GoogleCall {
     | "filter-delete"
     | "history-list"
     | "message-get"
-    | "message-list";
+    | "message-list"
+    | "sent-list"
+    | "sent-get";
   readonly status: number | null;
   readonly ms: number;
 }

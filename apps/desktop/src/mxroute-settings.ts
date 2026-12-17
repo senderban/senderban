@@ -7,7 +7,7 @@ import {
   isImapAccount,
   isMxrouteAccount,
   mxrouteLaneId,
-  mxrouteStateHolds,
+  mxrouteStateRecord,
   validateDomain,
 } from "@senderban/core";
 import type {
@@ -337,12 +337,46 @@ export function strandedOnBlacklist(
   liveLanes: readonly string[],
   getState: (laneId: string) => OpaqueState | undefined,
 ): boolean {
-  return accountIds.some((id) => {
+  return blacklistRecord(accountIds, liveLanes, getState).stranded(value);
+}
+
+/**
+ * What the lanes' stored states say about the MXroute blacklists, each state read once however many values are asked about (an
+ * Unblock of 3 entries parsed every lane's state 6 times before). `stranded` is `strandedOnBlacklist`, `kept` is `keptOnBlacklist`.
+ */
+export function blacklistRecord(
+  accountIds: readonly string[],
+  liveLanes: readonly string[],
+  getState: (laneId: string) => OpaqueState | undefined,
+): { readonly stranded: (value: string) => boolean; readonly kept: (value: string) => boolean } {
+  const records = accountIds.flatMap((id) => {
     const laneId = mxrouteLaneId(id);
-    if (liveLanes.includes(laneId)) return false;
     const state = getState(laneId);
-    return state !== undefined && mxrouteStateHolds(state, value);
+    return state === undefined
+      ? []
+      : [{ live: liveLanes.includes(laneId), ...mxrouteStateRecord(state) }];
   });
+  // A state that cannot be read counts as holding the value: it may.
+  const holds = (r: (typeof records)[number], value: string): boolean =>
+    r.held === null || r.held.has(value);
+  return {
+    stranded: (value) => records.some((r) => !r.live && holds(r, value)),
+    kept: (value) =>
+      records.some((r) => r.kept.has(value)) && !records.some((r) => holds(r, value)),
+  };
+}
+
+/**
+ * True when the value was on an MXroute blacklist before Senderban and Senderban wrote it on none: an Unblock takes nothing off
+ * there, so "unblocked" alone would read as delivered. A value another account's lane did write comes off with that lane (two
+ * mailboxes can share one list).
+ */
+export function keptOnBlacklist(
+  value: string,
+  accountIds: readonly string[],
+  getState: (laneId: string) => OpaqueState | undefined,
+): boolean {
+  return blacklistRecord(accountIds, [], getState).kept(value);
 }
 
 /**

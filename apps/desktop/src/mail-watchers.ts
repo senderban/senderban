@@ -1,5 +1,13 @@
-import type { MailToast, PollBackoffDetail, PollState } from "@senderban/core";
+import type {
+  MailToast,
+  PollBackoffDetail,
+  PollState,
+  SentRead,
+  SentReport,
+  SentTickerOptions,
+} from "@senderban/core";
 import type { Log } from "./log.js";
+import type { SentUnblock } from "./sent-unblock.js";
 
 // Scale budget (ADR 0009 point 5, .task/gmail-watcher.md A0; ADR 0013 "New mail"): one watcher per account with a lane, each with its own timer
 // and one poll in the air; the polls of all accounts of a provider go through that provider's shared gate. This module keeps one throttle entry per
@@ -11,6 +19,9 @@ import type { Log } from "./log.js";
  * lasts longer than an hour is worth saying again.
  */
 export const MAIL_NOTICE_EVERY_MS = 3_600_000;
+
+/** What a Sent read gives back while the feature is off or the list is empty: nothing read, nothing failed. */
+const NO_SENT_READ: SentRead = { mails: [], failure: null };
 
 /**
  * The subject shown inside one of Senderban's own notices: on a line of its own, labelled as the mail's, quoted and cut, so a sender
@@ -85,6 +96,8 @@ export interface MailWatcherHooks<Gap extends string> {
   readonly onGap: (id: string, gap: Gap) => void;
   readonly onState: (id: string, state: PollState, detail?: PollBackoffDetail) => void;
   readonly onPoll: (id: string, event: MailPollEvent) => void;
+  /** The Sent reader ("you wrote to someone you blocked"); present only when the app runs the feature and the provider can read Sent. */
+  readonly sent?: Pick<SentTickerOptions, "read" | "onReport">;
 }
 
 /** What differs between providers. */
@@ -100,6 +113,8 @@ export interface MailProvider<Lane, Gap extends string> {
   /** The account as the log may name it: never an address. */
   readonly tag: (lane: Lane) => string;
   readonly create: (lane: Lane, hooks: MailWatcherHooks<Gap>) => MailWatcher;
+  /** One account's Sent reader, made once per watcher so its baseline lives as long as it. Absent: this provider's Sent is not read. */
+  readonly sentRead?: (lane: Lane) => (signal: AbortSignal) => Promise<SentRead>;
   /** What the toast of a mail from `sender` offers. */
   readonly toast: (
     sender: string,
@@ -115,7 +130,10 @@ export interface MailWatchersDeps {
   /** A toast without buttons about mail (not announced, no Block button): a click opens Recent mail. Absent: `notice`. */
   readonly noticeMail?: (title: string, body: string) => void;
   /** A mail was announced with buttons: the Recent mail view's "Not notified" is the absence of this. */
-  readonly onAnnounced?: (laneId: string, sender: string) => void;
+  readonly onAnnounced?: (
+    laneId: string,
+    mail: { readonly from: string; readonly subject: string },
+  ) => void;
   /** Lane id -> the name the person knows the account by (`me@gmail.com (Gmail)`). */
   readonly labelOf: (laneId: string) => string;
   /**
@@ -131,6 +149,8 @@ export interface MailWatchersDeps {
   readonly onState: (laneId: string, state: PollState) => void;
   readonly log: Log;
   readonly now?: () => number;
+  /** "You wrote to someone you blocked": receives what each watcher's Sent reader found. Absent: Sent is not read. */
+  readonly sentUnblock?: SentUnblock;
 }
 
 export interface MailWatchers {
@@ -191,11 +211,25 @@ export function createMailWatchers<Lane, Gap extends string>(
     const laneId = provider.laneId(lane);
     const tag = provider.tag(lane);
     const label = (): string => deps.labelOf(laneId);
+    const unblock = deps.sentUnblock;
+    const sentRead = unblock === undefined ? undefined : provider.sentRead?.(lane);
     // Counts since the last heartbeat line (polls, failed polls, mails found): three numbers, replaced in place.
     const beat = { since: now(), polls: 0, failed: 0, found: 0, maxMs: 0 };
     watchers.set(
       laneId,
       provider.create(lane, {
+        ...(unblock === undefined || sentRead === undefined
+          ? {}
+          : {
+              sent: {
+                // Off, or nothing on the list: no request at all (FLAG-1, W-E of the 2026-12-17 reviews).
+                read: (signal: AbortSignal) =>
+                  unblock.active() ? sentRead(signal) : Promise.resolve(NO_SENT_READ),
+                onReport: (report: SentReport) => {
+                  unblock.onReport(laneId, tag, report);
+                },
+              },
+            }),
         onMessage: (_id, message) => {
           if (message.from === null) {
             // The sender could not be read safely (a second From, an odd header): announced, with nothing to click.
@@ -219,7 +253,7 @@ export function createMailWatchers<Lane, Gap extends string>(
             return;
           }
           const id = deps.pending.add({ accountId: laneId, sender: message.from });
-          deps.onAnnounced?.(laneId, message.from);
+          deps.onAnnounced?.(laneId, { from: message.from, subject: message.subject });
           deps.log(`${prefix}-announce`, {
             account: tag,
             domain: message.from.slice(message.from.lastIndexOf("@") + 1),
@@ -356,6 +390,7 @@ export function createMailWatchers<Lane, Gap extends string>(
     forget(laneId) {
       watchers.get(laneId)?.stop();
       watchers.delete(laneId);
+      deps.sentUnblock?.forget(laneId);
       states.delete(laneId);
       noticed.delete(laneId);
       provider.forgetCursor(laneId);

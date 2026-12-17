@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import {
+  sanitizeSubject,
+  RETRO_DAYS,
   AccountWatcher,
   CleanLink,
   ImapCleanAdapter,
@@ -11,10 +13,11 @@ import {
   SyncEngine,
   blockPending,
   folderAction,
-  RETRO_DAYS,
   createGate,
   willRetry,
   blockableDomain,
+  coveringEntries,
+  heldBy,
   coveringEntry,
   canRejectSender,
   initialCleanState,
@@ -42,6 +45,7 @@ import {
   isOwnEntry,
   isOwnMailbox,
   isQuiet,
+  trustInput,
   overSpamLimit,
   quietTarget,
   SourceSchema,
@@ -50,9 +54,12 @@ import {
   initialGmailState,
   gmailLaneId,
   HELP_LINKS,
+  ImapSentReader,
 } from "@senderban/core";
 import type {
   MailToast,
+  SentCheckMode,
+  SentMatch,
   BlockAction,
   BlockEntry,
   BlockResult,
@@ -63,6 +70,7 @@ import type {
   ImapAccountConfig,
   IncomingMessage,
   MxrouteCall,
+  RecentMail,
   MxrouteKeyRef,
   OwnMail,
   SyncOutcome,
@@ -78,12 +86,19 @@ import {
   signIn,
   signInMicrosoft,
 } from "@senderban/core/node";
+import type { ImapConnection } from "@senderban/core/node";
 import { Store, openDatabase } from "@senderban/core/store";
 import { Menu, Tray, app, nativeImage, net, powerMonitor, safeStorage, shell } from "electron";
 import { checkAccount, checkCleanAccount } from "./account-check.js";
 import { cleanGapListener, cleanLane } from "./clean-lane.js";
 import type { AccountCheckStage } from "./account-check.js";
-import { appliedFor, laneViewOf, stillCoveredNote, unsyncedReason } from "./applied.js";
+import {
+  appliedFor,
+  laneViewOf,
+  stillCoveredNote,
+  stillListedNote,
+  unsyncedReason,
+} from "./applied.js";
 import type { HeldAddresses } from "./applied.js";
 import {
   AddAccountError,
@@ -113,7 +128,9 @@ import {
   createHeldLanes,
   gmailCover,
   gmailAlreadyBlockedText,
+  GMAIL_SENDER_ONLY,
   GMAIL_SINGLE_ONLY,
+  gmailSendersByDomain,
   gmailMissNote,
   withReachNotes,
   gmailSkippedNote,
@@ -185,9 +202,19 @@ import {
   removeMxroute,
   saveMxroute,
   setMxrouteEnabled,
-  strandedOnBlacklist,
+  blacklistRecord,
 } from "./mxroute-settings.js";
 import { QuietStore } from "./quiet-file.js";
+import { SentDismissedStore } from "./sent-dismissed-file.js";
+import { answerSent as answerSentOf } from "./sent-answer.js";
+import { createSentUnblock } from "./sent-unblock.js";
+import { createSentAuto, sentPlainText, undoLane } from "./sent-auto.js";
+import type { SentAnswerFn } from "./sent-auto.js";
+import { createSentConsent } from "./sent-consent.js";
+import type { SentUnblock } from "./sent-unblock.js";
+import { entryNames, namedList } from "./entry-names.js";
+import { removeFromList, TRUSTED_UNREADABLE, trustValue as trustValueOf } from "./trust-actions.js";
+import type { TrustDeps } from "./trust-actions.js";
 import { SettingsStore } from "./settings-file.js";
 import { loadActivationSigner } from "./activation-key.js";
 import { restoreClicked } from "./restore-click.js";
@@ -203,7 +230,10 @@ import { guardHelpTarget, readLoginItem, storeGates, writeLoginItem } from "./st
 import { ignoredClickHandler } from "./ignored-click.js";
 import { Toasts, spamStripUrls, toastLogoUrl } from "./toasts.js";
 import { Notices } from "./notices.js";
+import { createForegroundQuery } from "./foreground.js";
+import { NoticeHold } from "./notice-hold.js";
 import { createNotificationGate, mayInterrupt } from "./notification-gate.js";
+import type { GateReading } from "./notification-gate.js";
 import type { ToastResult } from "./toasts.js";
 
 // What a Store (appx) install leaves out: the update check, the sponsor link, start at sign-in (store-gates.ts).
@@ -220,6 +250,20 @@ const logDir = join(app.getPath("userData"), "logs");
 const log = createLog(logDir);
 const settings = new SettingsStore(join(app.getPath("userData"), "settings.json"));
 const quiet = new QuietStore(join(app.getPath("userData"), "quiet.json"));
+// Senders that cannot be blocked (ADR 0022). Trust wins over mute for notifications.
+const trusted = new QuietStore(
+  join(app.getPath("userData"), "trusted.json"),
+  undefined,
+  "Trusted senders",
+);
+// The "Keep blocked" answers of the sent-mail question (.task/sent-unblock.md); this device only.
+const sentDismissed = new SentDismissedStore(join(app.getPath("userData"), "sent-dismissed.json"));
+// Set once start-up has read the file: a reason reported after that came from a retry before a block click (`choose`).
+let trustedStarted = false;
+let trustedLate = null as string | null;
+const isTrustedSender = (address: string): boolean => isQuiet(address, trusted.entries);
+const isSilenced = (address: string): boolean =>
+  isQuiet(address, quiet.entries) && !isTrustedSender(address);
 /** The mailboxes with a spam filter: read per announced mail and per sync round, so no disk read there. */
 const spamFilters = new Map<string, SpamFilter>();
 /** A handler threw: the channel and a message the log sanitises, never the payload. */
@@ -256,6 +300,8 @@ interface Runtime {
   readonly retireClean: (accountId: string) => void;
   readonly ruleChecks: RuleChecks;
   readonly health: WatchHealth;
+  /** The sent-mail question: an answer tells it the address may be offered again (`settled`). */
+  readonly sentUnblock: SentUnblock;
 }
 
 /** Resolves once the store, engine and watchers exist; an activation that launched the app waits for it. */
@@ -269,11 +315,20 @@ let tray: Tray | null = null;
 let toasts: Toasts | null = null;
 /** Our own new-mail window (ADR 0021); null until start-up made it. */
 let notices: Notices | null = null;
+/** New mail that came while Windows said "not now"; it pops up in the window once the gate opens. Null until start-up made the window. */
+let noticeHold: NoticeHold | null = null;
 /** Asks Windows whether the person may be interrupted now (full screen, presentation, locked: no). */
 const notificationGate = createNotificationGate();
 /** The last gate answer that was logged: a line only when it changes, not one per mail. */
 let gateLogged: string | null = null;
 let manage: ManageWindow | null = null;
+/** The answer to a sent-mail match (sent-answer.ts); null until the window steps exist. */
+let sentAnswer: SentAnswerFn | null = null;
+/**
+ * Mails sent before this are not looked at (epoch milliseconds): 0 when the feature was on at start (the readers take their baseline
+ * then), the time it was turned on later, +Infinity while it is off. Mail written while it was off never unblocks anyone.
+ */
+let sentOnSince = Number.POSITIVE_INFINITY;
 /** The once-a-day release check; null until start() has read the settings. */
 let updates: UpdateChecker | null = null;
 /** Set once start() has finished; the manage window reads the list from it. */
@@ -285,28 +340,128 @@ let startFailed = false;
  * notification, which Windows holds back or shows by its own rules (Focus Assist, Do Not Disturb, full screen; ADR 0021).
  */
 function showMail(toast: MailToast): void {
-  if (notices !== null && windowMayShow()) {
-    try {
-      notices.show(toast);
+  if (notices !== null && settings.current.notificationStyle === "window") {
+    const reading = readGate();
+    if (mayInterrupt(reading)) {
+      // Mail that waited for the gate comes first, oldest first.
+      noticeHold?.release();
+      showInWindow(toast);
       return;
-    } catch (error) {
-      // The window could not take it (a BrowserWindow that failed to build): the mail still gets its Windows notification.
-      logIpcError("notice:show", error);
+    }
+    // Windows answered and said "not now" (full screen, a screen snip, locked): the mail waits for the gate to open instead of
+    // going to a Windows notification that Windows would keep off the screen too. No answer at all: the Windows notification.
+    if (reading.ok && noticeHold !== null) {
+      noticeHold.hold(toast, reading.state);
+      return;
     }
   }
   toasts?.show(toast);
 }
 
-/** The person chose our window and Windows says they may be interrupted now; the gate's answer is logged when it changes. */
+/** Our window; one that could not take the mail (a BrowserWindow that failed to build) hands it to the Windows notification. */
+function showInWindow(toast: MailToast): void {
+  try {
+    if (notices !== null) {
+      notices.show(toast);
+      return;
+    }
+  } catch (error) {
+    logIpcError("notice:show", error);
+  }
+  toasts?.show(toast);
+}
+
+/**
+ * "You wrote to someone you blocked" (sent-auto.ts): an address in To comes off by itself with an Undo card; everything else is a
+ * card of our window when the person chose it and Windows says they may be interrupted, else a notification without buttons that
+ * says where to answer (a Windows toast cannot carry these buttons; the question is not new mail, so it does not wait for the gate).
+ */
+const sentAuto = createSentAuto({
+  answer: () => sentAnswer,
+  canShowCard: () => notices !== null && windowMayShow(),
+  card: (match, unblockedOn) => {
+    showSentCard(match, unblockedOn);
+  },
+  notice: (text) => {
+    notice("Senderban", text);
+  },
+  log,
+  logError: logIpcError,
+});
+
+/** The one-time question before any Sent folder is read: a card of our window, waiting for the gate (sent-consent.ts). */
+const sentConsent = createSentConsent({
+  mode: () => settings.current.sentCheck,
+  windowStyle: () => settings.current.notificationStyle === "window",
+  mayShow: () => notices !== null && windowMayShow(),
+  show: () => {
+    notices?.showConsent();
+  },
+  save: async (mode) => {
+    const was = settings.current.sentCheck;
+    await settings.save({ ...settings.current, sentCheck: mode });
+    sentModeChanged(was, mode);
+    manage?.notifyChanged();
+  },
+  log,
+  logError: logIpcError,
+});
+
+/** The card in our window when Windows says the person may be interrupted, else a notification without buttons. */
+function showSentCard(match: SentMatch, unblockedOn: string | null): void {
+  try {
+    if (notices !== null && windowMayShow()) {
+      notices.showSent(match, unblockedOn);
+      return;
+    }
+  } catch (error) {
+    logIpcError("notice:show-sent", error);
+  }
+  sentPlain(match, unblockedOn !== null);
+}
+
+/** The Sent reading was turned on or off (Settings, or the first-start question): mail sent before "on" is never looked at. */
+function sentModeChanged(was: SentCheckMode, next: SentCheckMode): void {
+  if (was === next) return;
+  sentOnSince = next === "on" ? Date.now() : Number.POSITIVE_INFINITY;
+  log("sent-check", { mode: next });
+}
+
+/** The notification for a sent-mail card the window cannot show: no buttons, short. */
+function sentPlain(match: SentMatch, unblocked: boolean): void {
+  notice("Senderban", sentPlainText(match, unblocked));
+}
+
+/**
+ * A card that waited in the window's queue found the gate closed at its turn: it waits for the gate (keeping the time it was first
+ * held). The gate is read once more only to log its state; if it opened meanwhile, the hold's next tick shows the mail in the window.
+ */
+function deferMail(toast: MailToast): void {
+  if (settings.current.notificationStyle === "window" && noticeHold !== null) {
+    const reading = readGate();
+    if (reading.ok) {
+      noticeHold.hold(toast, reading.state);
+      return;
+    }
+  }
+  toasts?.show(toast);
+}
+
+/** The person chose our window and Windows says they may be interrupted now. */
 function windowMayShow(): boolean {
   if (settings.current.notificationStyle !== "window") return false;
+  return mayInterrupt(readGate());
+}
+
+/** Asks Windows once; the answer is logged when it changes. */
+function readGate(): GateReading {
   const reading = notificationGate();
   const said = reading.ok ? `state-${String(reading.state)}` : reading.reason;
   if (said !== gateLogged) {
     gateLogged = said;
     log("notice-gate", { result: said });
   }
-  return mayInterrupt(reading);
+  return reading;
 }
 
 /** A toast without buttons: a state change the person should know about. */
@@ -348,6 +503,7 @@ const recentMail = new RecentMailService({
       list: runtime.store.list(),
       own: runtime.own.get(),
       quiet: (sender) => isQuiet(sender, quiet.entries),
+      trusted: isTrustedSender,
       provider: (id) =>
         gmailLanes.has(id) ? "gmail" : microsoftLanes.has(id) ? "microsoft" : "imap",
       applied: (id) => running.has(id) && !failing(id),
@@ -364,7 +520,8 @@ const recentMail = new RecentMailService({
     // The toast's rule without imapOffer's domain (rowOffer works that out once); the switch first, as it is the cheap check.
     const refuses =
       provider === "imap" && settings.current.preferServerBlock && rejectsAtServer(id, sender, own);
-    return rowOffer(provider, sender, own, refuses);
+    const elsewhere = runtime?.lanes.some((lane) => !gmailToastLanes.has(lane)) === true;
+    return rowOffer(provider, sender, own, refuses, elsewhere);
   },
   tag: accountTag,
   log,
@@ -466,8 +623,7 @@ const cleanFailing = new Set<string>();
 /** Accounts whose blocked single addresses are also refused at the MXroute server (live lane, switch on). */
 const rejectingAccounts = new Set<string>();
 
-const destination = (action: BlockAction): string =>
-  action === "trash" ? "Trash (your provider may empty it after a while)" : "Junk";
+const destination = (action: BlockAction): string => (action === "trash" ? "Trash" : "Junk");
 
 /**
  * A sync that ran in the background (another account after a block, a retry, the start-up pass) and
@@ -506,21 +662,21 @@ function noticeIfUnsynced(outcome: SyncOutcome): void {
   const why = unsyncedReason(outcome);
   const next =
     outcome.status !== "failed"
-      ? "Open Blocked senders to check."
+      ? "Check Blocked senders."
       : willRetry(outcome.code)
-        ? "Senderban will try again."
+        ? "Retrying."
         : outcome.code === "AUTH_REQUIRED"
           ? mxrouteLanes.has(id)
-            ? "MXroute refused the API key: fix it under Accounts in Senderban, then restart Senderban."
+            ? "Fix the API key in Accounts, then restart."
             : gmailLanes.has(id)
-              ? "Google refused the sign-in: sign in again under Accounts in Senderban, then restart Senderban."
+              ? "Sign in again in Accounts, then restart."
               : microsoftLanes.has(id)
-                ? "Microsoft refused the sign-in: sign in again under Accounts in Senderban, then restart Senderban. If your organization must approve Senderban, ask your administrator."
-                : "The password was refused: Senderban will not use it again for 30 minutes. Fix it, then restart Senderban."
+                ? "Sign in again in Accounts, then restart. Your admin may need to approve Senderban."
+                : "Fix the password in Accounts, then restart."
           : outcome.code === "REMOTE_CHANGED"
-            ? "Someone else changed Senderban's script on the server, so it stopped instead of overwriting it. It will not try again by itself."
-            : "Check the account in Senderban.";
-  notice("Senderban", `The block list is not up to date on ${label} (${why}). ${next}`);
+            ? "Server script was changed elsewhere, so it stopped. Check the account."
+            : "Check the account.";
+  notice("Senderban", `Not synced on ${label}.${why === null ? "" : ` ${why}`} ${next}`);
 }
 
 /** Mail a past-mail pass has moved so far, per lane: the person hears one number when the pass ends. At most one per cleaning lane. */
@@ -541,7 +697,7 @@ function noticeCleaned(id: string, label: string, event: CleanEvent): void {
   const done =
     moved === 0
       ? ""
-      : `${String(moved)} older message(s) from blocked senders moved out of the inbox of ${label}, to Junk or Trash. Unblock does not bring them back.`;
+      : `Moved ${String(moved)} old blocked mail(s) out of ${label}. Unblock does not bring them back.`;
   const unread =
     failed === 0
       ? ""
@@ -558,51 +714,43 @@ function noticeCleanFailure(id: string, label: string, event: CleanEvent): void 
   }
   if (cleanFailing.has(id)) return;
   cleanFailing.add(id);
-  notice(
-    "Senderban",
-    `${label} refused to move mail from a blocked sender, so it is still in the inbox. Check that the mailbox has a Junk folder.`,
-  );
+  notice("Senderban", `${label} refused the move. Check its Junk folder.`);
 }
 
 /** What the result toast says once a choice has run. */
-function describe(result: BlockResult, labels: ReadonlyMap<string, string>): ToastResult {
+function describe(result: BlockResult): ToastResult {
   switch (result.status) {
     case "blocked": {
       if (!result.verified) {
         return {
           tone: "warn",
-          text: `${result.target}: rule written, not confirmed (${result.detail}).`,
+          text: `Blocked ${result.target}, not confirmed: ${result.detail}`,
         };
       }
-      // Only the clicked account was read back; the others update in the background.
-      const where = labels.get(result.accountId) ?? result.accountId;
-      const others =
-        result.otherAccounts === 0
-          ? ""
-          : ` ${String(result.otherAccounts)} other place(s) are updating in the background.`;
       if (cleanLanes.has(result.accountId)) {
         // Not a plain success: no rule was written, so this shows with "Confirm each block" off too.
         return {
           tone: "warn",
-          text: `${result.target}: while it runs, Senderban moves its mail in ${where} to ${destination(folderAction(result.action))}, also from the last ${String(RETRO_DAYS)} days. This is no rule on the server, and Unblock does not bring moved mail back.${others}`,
+          text: `Blocked ${result.target}. Its mail, also from the last ${String(RETRO_DAYS)} days, moves to ${destination(folderAction(result.action))} while Senderban runs.`,
         };
       }
       // A toast outlives the choice it offered: the key may have been removed while it was on screen.
       if (result.action === "reject" && !rejectingAccounts.has(result.accountId)) {
         return {
           tone: "warn",
-          text: `${result.target}: rule verified on ${where}, but the server will not refuse this sender: the MXroute blacklist is not in use. Its mail goes to Junk.${others}`,
+          text: `Blocked ${result.target} to Junk. MXroute blacklist is off.`,
         };
       }
       if (result.action === "reject") {
         return {
           tone: "ok",
-          text: `✓ ${result.target}: backup rule verified on ${where}. The server is told to refuse this sender (that follows in the background); a message that still arrives goes to Junk.${others}`,
+          // Only the Sieve rule is checked here; the blacklist write follows in the background and says so if it fails.
+          text: `✓ Blocked ${result.target}. The server will refuse its mail.`,
         };
       }
       return {
         tone: "ok",
-        text: `✓ ${result.target}: rule verified on ${where}. Future mail skips your inbox and goes to ${destination(result.action)}.${others}`,
+        text: `✓ Blocked ${result.target}. Mail goes to ${destination(result.action)}.`,
       };
     }
     case "not-applied":
@@ -611,14 +759,14 @@ function describe(result: BlockResult, labels: ReadonlyMap<string, string>): Toa
     case "already-blocked":
       return {
         tone: "warn",
-        text: `${result.target} is already blocked and ${result.action === "reject" ? "refused at the server" : `goes to ${result.action === "trash" ? "Trash" : "Junk"}`}. Unblock it first to change that.`,
+        text: `${result.target} is already blocked. Unblock it to change that.`,
       };
     case "duplicate":
       return { tone: "warn", text: "Already handled." };
     case "unknown":
       return {
         tone: "error",
-        text: "This message has expired, so nothing was blocked.",
+        text: "Expired. Nothing blocked.",
       };
   }
 }
@@ -654,6 +802,21 @@ function describeUnblock(
   return {
     tone: "warn",
     text: `${value} is off your list, but the provider may still have the rule — ${first}${more}.`,
+  };
+}
+
+/** An announced mail as a Recent mail row, from what the watcher already read. */
+function recentOf(message: {
+  readonly from: string;
+  readonly subject: string;
+  /** IMAP only; a Gmail or Outlook announce has none, and "now" is when it came. */
+  readonly deliveredAt?: number | null;
+}): RecentMail {
+  return {
+    id: "announced",
+    from: message.from,
+    subject: sanitizeSubject(message.subject),
+    receivedMs: message.deliveredAt ?? Date.now(),
   };
 }
 
@@ -747,6 +910,8 @@ async function start(): Promise<Runtime> {
   await settings.load((reason) => {
     log("settings-unreadable", { reason });
   });
+  // On at start: the readers take their baseline now, so nothing older is read anyway.
+  if (settings.current.sentCheck === "on") sentOnSince = 0;
   updates = new UpdateChecker({
     statePath: join(dir, "update.json"),
     current: app.getVersion(),
@@ -755,10 +920,7 @@ async function start(): Promise<Runtime> {
     // A Store install is updated by the Store; asking GitHub there would only offer a second, different installer.
     enabled: () => settings.current.checkUpdates && STORE.updateCheck,
     onNew: (version) => {
-      notice(
-        `Senderban ${version} is out`,
-        "Open Senderban, then Help, for the release notes and the download.",
-      );
+      notice(`Senderban ${version} is out`, "Download it from Help.");
     },
     log,
   });
@@ -767,6 +929,28 @@ async function start(): Promise<Runtime> {
   await quiet.load((reason) => {
     log("quiet-unreadable", { reason });
   });
+  // Said once, here. A retry before a block (`choose`) logs the same reasons; one that finds the file broken and sets it aside is
+  // told at that click (`trustedLate`), not passed over: the list is empty from then on.
+  const trustedStart: { reason: string | null } = { reason: null };
+  await trusted.load((reason) => {
+    if (trustedStarted) {
+      if (reason !== "locked") trustedLate = reason;
+    } else trustedStart.reason ??= reason;
+    log("trusted-unreadable", { reason });
+  });
+  trustedStarted = true;
+  await sentDismissed.load((reason) => {
+    log("sent-dismissed-unreadable", { reason });
+  });
+  if (trustedStart.reason !== null) {
+    // The text follows what is true now, not the first reason: a broken file that could not be moved aside is still there, unread.
+    notice(
+      "Senderban",
+      trusted.readable
+        ? "Trusted list was unreadable. Add trusted senders again."
+        : "Trusted list is locked. Blocking waits. Restart Senderban.",
+    );
+  }
   const mxrouteKeys = await startMxrouteKeys(
     join(dir, "mxroute-keys.json"),
     join(dir, "accounts.json"),
@@ -893,6 +1077,46 @@ async function start(): Promise<Runtime> {
     log,
   });
   const unreadableNotice = createThrottle(MAIL_NOTICE_EVERY_MS);
+  // "You wrote to someone you blocked" (.task/sent-unblock.md): the readers sit in the watchers and report here; `show` asks the
+  // question (showSent), `dismissed` is the "Keep blocked" file.
+  const sentUnblock = createSentUnblock({
+    list: () => store.list(),
+    own: () => own.get(),
+    isTrusted: (address) => isTrustedSender(address) || isQuiet(address, quiet.entries),
+    dismissed: () => sentDismissed.keys,
+    show: (match, laneId) => {
+      log("sent-offer", {
+        account: accountTag(laneId),
+        domain: match.address.slice(match.address.lastIndexOf("@") + 1),
+        kind: match.kind,
+      });
+      sentAuto.show(match, laneId);
+    },
+    // Read nothing until the person said yes, nor while nothing is blocked (FLAG-1, W-E of the 2026-12-17 reviews).
+    active: () => settings.current.sentCheck === "on" && store.list().length > 0,
+    since: () => sentOnSince,
+    log,
+  });
+  /** The Sent reader of one IMAP account: STATUS on the watcher's connection, a second login (through the same gate) only for new mail. */
+  const imapSent = (
+    accountId: string,
+    connection: ImapConnection,
+  ): NonNullable<WatcherOptions["sent"]> => {
+    const reader = new ImapSentReader({
+      open: (path, signal) =>
+        loginGate(() => imapflowConnector({ ...connection, mailbox: path })(signal)),
+    });
+    return {
+      // Off, or nothing on the list: no STATUS at all (FLAG-1, W-E of the 2026-12-17 reviews).
+      tick: (session, signal) =>
+        sentUnblock.active()
+          ? reader.tick(session, signal)
+          : Promise.resolve({ outcome: "unavailable", mails: [] }),
+      onReport: (report) => {
+        sentUnblock.onReport(accountId, accountTag(accountId), report);
+      },
+    };
+  };
   const hosts = new Map<string, string>();
   const health: WatchHealth = createWatchHealth({
     watchers,
@@ -924,7 +1148,7 @@ async function start(): Promise<Runtime> {
         unsaid === 0 ? "" : ` ${String(unsaid)} more like it came in since the last one.`;
       noticeMail(
         "Senderban",
-        `New mail in ${labels.get(accountId) ?? accountId}: the sender could not be read safely, so there is no Block button.${more}${subjectLine(message.subject)}`,
+        `New mail in ${labels.get(accountId) ?? accountId}. Sender unreadable, no Block.${more}${subjectLine(message.subject)}`,
       );
     },
     onMessage: (accountId: string, message: IncomingMessage) => {
@@ -938,7 +1162,7 @@ async function start(): Promise<Runtime> {
         });
         noticeMail(
           "Senderban",
-          `New mail in ${labels.get(accountId) ?? accountId} claims to come from your own address, so there is no Block button.${subjectLine(message.subject)}`,
+          `New mail in ${labels.get(accountId) ?? accountId} claims to be from your own address. No Block.${subjectLine(message.subject)}`,
         );
         return;
       }
@@ -961,12 +1185,13 @@ async function start(): Promise<Runtime> {
         },
       );
       if (screened === "silent") return;
-      if (isQuiet(message.from, quiet.entries)) {
+      if (isSilenced(message.from)) {
         log("announce", { account: accountTag(accountId), uid: message.uid, sender: "quiet" });
         return;
       }
       const id = pending.add({ accountId, sender: message.from });
       announced.record(accountId, message.from, Date.now());
+      if (recentMail.arrived(accountId, recentOf(message))) manage?.notifyListSoon();
       log("announce", {
         account: accountTag(accountId),
         uid: message.uid,
@@ -995,7 +1220,7 @@ async function start(): Promise<Runtime> {
       log("overflow", { account: accountTag(accountId), skipped });
       noticeMail(
         "Senderban",
-        `${String(skipped)} more new messages in ${labels.get(accountId) ?? accountId} were not announced. Click to see them.`,
+        `${String(skipped)} more new mails in ${labels.get(accountId) ?? accountId}. Click to see.`,
       );
     },
     onUnreadable: (accountId, skipped) => {
@@ -1047,10 +1272,7 @@ async function start(): Promise<Runtime> {
       skippedAccounts.add(account.id);
       const at = lanes.indexOf(account.id);
       if (at >= 0) lanes.splice(at, 1);
-      notice(
-        "Senderban",
-        `${account.imap.user} could not start: its id clashes with another account. Remove it under Accounts and add it again.`,
-      );
+      notice("Senderban", `${account.imap.user} could not start. Re-add it in Accounts.`);
       continue;
     }
     sieveLanes.set(account.id, sieveAdapter);
@@ -1108,6 +1330,10 @@ async function start(): Promise<Runtime> {
           ...account.imap,
           password: () => decryptPassword(account.passwordCipher),
         }),
+        sent: imapSent(account.id, {
+          ...account.imap,
+          password: () => decryptPassword(account.passwordCipher),
+        }),
         ...announce,
       }),
     );
@@ -1139,10 +1365,7 @@ async function start(): Promise<Runtime> {
       engine.addAccount(cleanLane(account.id, adapter));
     } catch {
       log("account-skipped", { account: accountTag(account.id) });
-      notice(
-        "Senderban",
-        `${account.clean.address} could not start: its id clashes with another account, or its saved state cannot be read. Remove it under Accounts and add it again.`,
-      );
+      notice("Senderban", `${account.clean.address} could not start. Re-add it in Accounts.`);
       continue;
     }
     cleanAdapters.set(account.id, adapter);
@@ -1176,6 +1399,13 @@ async function start(): Promise<Runtime> {
           { host, port, secure, user, password: () => decryptPassword(account.passwordCipher) },
           link,
         ),
+        sent: imapSent(account.id, {
+          host,
+          port,
+          secure,
+          user,
+          password: () => decryptPassword(account.passwordCipher),
+        }),
         screen: (fresh) => adapter.screen(fresh),
         onGap: (_, reason) => {
           onCleanGap(reason);
@@ -1252,17 +1482,22 @@ async function start(): Promise<Runtime> {
       return lane;
     }),
     cursors: store.gmailCursors,
+    // Asked when a mail arrives, so the lanes added after this line count too.
+    toastDomain: (sender) =>
+      lanes.some((id) => !gmailToastLanes.has(id)) ? blockableDomain(sender, own.get()) : null,
     // Its own gate: a Google outage (every poll waiting out its request) must not hold the slots the IMAP logins need.
     gate: createGate(MAX_CONCURRENT_GMAIL_POLLS),
     isHeld: (laneId) => heldGmailLanes.has(laneId),
     isOwn: (address) => isOwnMailbox(address, own.get()),
-    isQuiet: (address) => isQuiet(address, quiet.entries),
+    isQuiet: isSilenced,
+    sentUnblock,
     pending,
     showMail,
     notice,
     noticeMail,
-    onAnnounced: (laneId, sender) => {
-      announced.record(laneId, sender, Date.now());
+    onAnnounced: (laneId, message) => {
+      announced.record(laneId, message.from, Date.now());
+      if (recentMail.arrived(laneId, recentOf(message))) manage?.notifyListSoon();
     },
     labelOf: (laneId) => labels.get(laneId) ?? laneId,
     onState: (laneId, state) => {
@@ -1376,13 +1611,15 @@ async function start(): Promise<Runtime> {
     own: () => own.get(),
     isHeld: (laneId) => heldGmailLanes.has(laneId),
     isOwn: (address) => isOwnMailbox(address, own.get()),
-    isQuiet: (address) => isQuiet(address, quiet.entries),
+    isQuiet: isSilenced,
+    sentUnblock,
     pending,
     showMail,
     notice,
     noticeMail,
-    onAnnounced: (laneId, sender) => {
-      announced.record(laneId, sender, Date.now());
+    onAnnounced: (laneId, message) => {
+      announced.record(laneId, message.from, Date.now());
+      if (recentMail.arrived(laneId, recentOf(message))) manage?.notifyListSoon();
     },
     labelOf: (laneId) => labels.get(laneId) ?? laneId,
     onState: (laneId, state) => {
@@ -1508,6 +1745,7 @@ async function start(): Promise<Runtime> {
   return {
     ruleChecks,
     health,
+    sentUnblock,
     store,
     engine,
     accounts,
@@ -1559,7 +1797,9 @@ async function shutdown(): Promise<void> {
   log("quit", { by: quitBy });
   current.health.stop();
   current.ruleChecks.stop();
+  noticeHold?.closeAll();
   notices?.closeAll();
+  sentConsent.stop();
   toasts?.closeAll();
   manage?.closeAll();
   current.engine.dispose();
@@ -1617,10 +1857,7 @@ installCrashGuard({
     // Too early for a notification (`toasts` is made at the start): the log is what is left.
     log("give-up", { told: toasts !== null });
     try {
-      notice(
-        "Senderban stopped",
-        "It ran into a problem twice in a short time, so it was closed. No new mail is watched until you start it again from the Start menu.",
-      );
+      notice("Senderban stopped", "Crashed twice. Start it from the Start menu.");
     } catch {
       // The log line is written already; what matters now is the quit.
     }
@@ -1823,7 +2060,16 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
           log("quiet", { scope, result: target.status, restore: restored });
         if (target.status === "duplicate") return { tone: "warn", text: "Already handled." };
         if (target.status !== "ok") {
-          return { tone: "warn", text: "This message has expired, so nothing changed." };
+          return { tone: "warn", text: "Expired. Nothing changed." };
+        }
+        // Trust wins over mute (ADR 0022): with the Trusted senders file unread, who is trusted is not known (fail closed).
+        if (!trusted.readable) await trusted.retry();
+        if (!trusted.readable) return TRUSTED_UNREADABLE;
+        if (isQuiet(target.value, trusted.entries)) {
+          return {
+            tone: "warn",
+            text: `${target.value} is trusted. Remove the trust to mute it.`,
+          };
         }
         // The domain only, as `announce` logs it: enough to tell a second address of one sender from a list that did not hold.
         const listed = quiet.entries.has(target.value);
@@ -1838,11 +2084,11 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         if (!added) {
           return {
             tone: "warn",
-            text: "The Muted senders list is full. Open Senderban and remove some entries.",
+            text: "Muted list is full. Remove some in Senderban.",
           };
         }
         manage?.notifyChanged();
-        return { tone: "ok", text: `${target.value}: you will not be asked again.` };
+        return { tone: "ok", text: `✓ Muted ${target.value}.` };
       },
       onError: logIpcError,
       choose: async (id, scope, action, restore) => {
@@ -1851,6 +2097,21 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         const times: ClickTimes = {};
         const { store, engine, lanes, pending, labels, own } = await ready.promise;
         const restored = restoreClicked(pending, lanes, id, restore);
+        // A Trusted senders file that could not be opened is read again now (the program holding it may be gone); still closed, the
+        // block is refused: with the list unknown, a trusted customer could be blocked without a word (fail closed).
+        if (!trusted.readable) {
+          const known = await trusted.retry();
+          // The retry found the file broken and set it aside: the list is empty now. This one click is refused and the person told,
+          // so they can add their trusted senders again before the next block.
+          const late = trustedLate;
+          trustedLate = null;
+          if (late !== null && known) {
+            return {
+              tone: "warn",
+              text: "Nothing blocked: Trusted list was unreadable. Add trusted senders again.",
+            };
+          }
+        }
         let clicked = null as string | null;
         let result: BlockResult;
         try {
@@ -1861,6 +2122,10 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
               engine: timedEngine(engine, times),
               own: own.get(),
               accountIds: lanes,
+              held: (match, value) =>
+                trusted.readable
+                  ? heldBy(match, value, trusted.entries, quiet.entries)
+                  : "unreadable",
               // A Gmail filter takes single addresses and Trash only: a click from a Gmail toast is held to that.
               // Kept for the whole session: a toast of an account removed since is still held to it.
               trashOnlyAccount: (accountId) => gmailToastLanes.has(accountId),
@@ -1921,14 +2186,17 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
             ),
           };
         }
-        const toast = describe(result, labels);
+        const toast = describe(result);
         if (result.status !== "blocked") return toast;
         // ADR 0009 point 6: the toast says where the choice was not applied (Gmail takes single addresses and Trash only).
         const gmailMiss =
-          gmailLanes.size > 0
-            ? gmailMissNote(store.list(), result.target, (a) => isOwnMailbox(a, own.get()))
-            : "";
-        const domainMiss = gmailMiss === GMAIL_SINGLE_ONLY ? gmailMiss : "";
+          gmailLanes.size === 0
+            ? ""
+            : result.gmailSenderOnly === true
+              ? GMAIL_SENDER_ONLY
+              : gmailMissNote(store.list(), result.target, (a) => isOwnMailbox(a, own.get()));
+        const domainMiss =
+          gmailMiss === GMAIL_SINGLE_ONLY || gmailMiss === GMAIL_SENDER_ONLY ? gmailMiss : "";
         const gmailNote = (domainMiss === "" ? gmailMiss : "") + gmailSkippedNote(gmailSkipped);
         const microsoftNote =
           (microsoftLanes.size > 0
@@ -1949,6 +2217,21 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
       settings: () => settings.current,
       // The same step as a toast's button: `choose` or `quiet` with every gate, as a step of the window; never throws.
       act: (id, scope, action) => mailToasts.answer(id, scope, action),
+      trusted: isTrustedSender,
+      trust: async (value, accountId) => {
+        // The window never takes focus, so no dialog: a wider domain block is taken off from Recent mail, which asks.
+        const step = async (): Promise<ToastResult> =>
+          (await trustValue(value, accountId, () => Promise.resolve(false))) ?? {
+            tone: "warn",
+            text: "Domain blocked. Use Trust in Recent mail.",
+          };
+        try {
+          return await (manage === null ? step() : manage.hold(step));
+        } catch (error) {
+          logIpcError("notice:trust", error);
+          return { tone: "error", text: "Failed. See the log." };
+        }
+      },
       openRecent: () => {
         log("notice-open", { window: manage === null ? "none" : "recent" });
         manage?.showRecent();
@@ -1956,8 +2239,27 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
       fallback: (toast) => {
         mailToasts.show(toast);
       },
+      sentAct: (match, choice, confirmed, laneId) =>
+        answerSent(match, choice, confirmed, laneId, "click"),
+      sentFallback: sentPlain,
+      consent: (on) => sentConsent.answer(on),
+      consentDropped: () => {
+        sentConsent.dropped();
+      },
       notice,
       mayShow: windowMayShow,
+      defer: deferMail,
+      log,
+      onError: logIpcError,
+    });
+    noticeHold = new NoticeHold({
+      gate: readGate,
+      useWindow: () => settings.current.notificationStyle === "window",
+      show: showInWindow,
+      fallback: (toast) => {
+        mailToasts.show(toast);
+      },
+      foreground: createForegroundQuery(),
       log,
       onError: logIpcError,
     });
@@ -1972,12 +2274,130 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         return 0;
       }
     };
+    // One entry off the list, everywhere: the Blocked senders page's Unblock, and a blocked Recent row's (each entry reaching it).
+    // One entry from the Blocked senders page, or every entry reaching a sender from Recent mail: one round, one answer.
+    const unblockEntries = async (ids: readonly string[]): Promise<ManageOutcome> => {
+      const { store, engine, lanes, labels, accounts, own } = await ready.promise;
+      const wanted = new Set(ids);
+      const removed = store.list().filter((e) => wanted.has(e.id));
+      const value = entryNames(removed);
+      // Both read before the Unblock: a lane that is gone cannot take the address off, and an entry the person had on a
+      // blacklist before Senderban is never removed. Either way its mail goes on being refused.
+      const record = blacklistRecord(
+        accounts.map((a) => a.id),
+        lanes,
+        (laneId) => store.getState(laneId),
+      );
+      const stranded = removed.some((e) => record.stranded(e.value));
+      const kept = removed.filter((e) => record.kept(e.value));
+      const accountIds = lanes;
+      // The window reports every account's outcome itself; background notices would repeat it.
+      for (const accountId of accountIds) clicking.add(accountId);
+      let result: UnblockResult;
+      try {
+        result = await unblock({ store, engine, accountIds }, ids);
+      } finally {
+        for (const accountId of accountIds) clicking.delete(accountId);
+      }
+      if (result.status === "unblocked") {
+        gmailSettled.clear();
+        for (const a of result.accounts) {
+          if (a.confirmed) gmailSettled.add(a.accountId);
+          else unsynced.add(a.accountId);
+        }
+      }
+      log("unblock", {
+        result: result.status,
+        entries: removed.length,
+        confirmed:
+          result.status === "unblocked"
+            ? result.accounts.filter((a) => a.confirmed).length
+            : undefined,
+        accounts: result.status === "unblocked" ? result.accounts.length : undefined,
+      });
+      const outcome = describeUnblock(value, result, labels);
+      // A Gmail account with no lane keeps its filter: the person is told, or "unblocked" would read as done.
+      if (result.status !== "unblocked") return outcome;
+      // An address under a domain still on the list goes on being filed by that rule: "unblocked" alone would read as delivered.
+      const list = store.list();
+      const [only] = removed;
+      const cover =
+        removed.length === 1 && only?.match === "exactAddress"
+          ? coveringEntry(list, only.value, own.get())
+          : null;
+      const listed = removed
+        .filter((e) => e.match !== "exactAddress")
+        .map((e) => stillListedNote(list, e.value))
+        .join("");
+      const blacklist = stranded
+        ? " It may still be on your MXroute blacklist, which refuses its mail: delete it in your MXroute panel."
+        : kept.length > 0
+          ? ` ${namedList(kept.map((e) => (e.match === "exactAddress" ? e.value : `*@${e.value}`)))} was on your MXroute blacklist before Senderban, so it was left there: if its mail is still refused, delete it in your MXroute panel.`
+          : "";
+      const text =
+        outcome.text +
+        stillCoveredNote(cover) +
+        listed +
+        gmailSkippedNote(gmailSkipped) +
+        microsoftSkippedNote(microsoftSkipped) +
+        blacklist;
+      // Anything still refused or filed after "unblocked" is something to look at, not a tick.
+      return listed !== "" || blacklist !== "" ? { tone: "warn", text } : { ...outcome, text };
+    };
+    // Trust and Untrust/Unmute (ADR 0022) live in trust-actions.ts, where each step is tested with fakes.
+    const trustDeps: TrustDeps = {
+      session: () => ready.promise,
+      trusted,
+      quiet,
+      unblockEntries,
+      notifyChanged: () => {
+        manage?.notifyChanged();
+      },
+      log,
+    };
+    const trustValue = (
+      value: string,
+      accountId: string | undefined,
+      confirm: (wider: readonly string[]) => Promise<boolean>,
+    ): Promise<ManageOutcome | null> => trustValueOf(trustDeps, value, accountId, confirm);
+    // The answer to the sent-mail question (.task/sent-unblock.md), by the same steps as the Blocked senders page and Trust.
+    const answerSent: SentAnswerFn = (match, choice, confirmed, laneId, how) =>
+      answerSentOf(
+        {
+          session: () => ready.promise,
+          dismissed: sentDismissed,
+          unblockEntries,
+          trustValue: (value, confirm) => trustValue(value, undefined, confirm),
+          // Undo takes the toast's own steps and gates, as Recent mail's Block does: a pending id of its own, released after.
+          reblock: async (address, action, lane) => {
+            if (toasts === null) return { tone: "error", text: "Failed. See the log." };
+            const { pending, lanes } = await ready.promise;
+            // The block's own action: not from a Gmail lane unless it was Trash (FLAG-B), which would make it Trash everywhere.
+            const from = undoLane(lane, action, lanes, (id) => gmailToastLanes.has(id));
+            const id = pending.add({ accountId: from, sender: address });
+            try {
+              return await toasts.answer(id, "address", action);
+            } finally {
+              pending.release(id);
+            }
+          },
+          hold: (work) => (manage === null ? work() : manage.hold(work)),
+          log,
+          logError: logIpcError,
+        },
+        match,
+        choice,
+        confirmed,
+        laneId,
+        how,
+      );
+    sentAnswer = answerSent;
     manage = new ManageWindow(assets, {
       recent: (refresh) => recentMail.view(refresh),
       recentClosed: () => {
         recentMail.release();
       },
-      recentAct: async (key, act, scope) => {
+      recentAct: async (key, act, scope, confirmDomain, confirmTrust, confirmRemoval) => {
         const target = recentMail.take(key);
         if (target === null) {
           log("recent-click", { act, scope, result: "stale" });
@@ -1989,17 +2409,39 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
           return { tone: "warn", text: "This list is out of date. Refresh it and try again." };
         }
         log("recent-click", { act, scope, domain: domainOf(target.sender) });
-        if (toasts === null) return { tone: "error", text: "Something went wrong. See the log." };
+        if (act === "reject" && scope === "domain") {
+          if (!(await confirmDomain(domainOf(target.sender)))) {
+            log("recent-click", { act, scope, result: "cancelled" });
+            return { tone: "warn", text: "Nothing was blocked." };
+          }
+        }
+        if (act === "unblock") {
+          // Every entry that reaches the sender comes off: with one left, its mail would still be refused or filed. Up to 3 in
+          // practice (address, domain, a parent domain).
+          const { store, own } = await ready.promise;
+          const entries = coveringEntries(store.list(), target.sender, own.get());
+          if (entries.length === 0) {
+            return { tone: "warn", text: "This list is out of date. Refresh it and try again." };
+          }
+          return unblockEntries(entries.map((e) => e.id));
+        }
+        if (act === "untrust" || act === "unmute") {
+          return removeFromList(trustDeps, act, target.sender, confirmRemoval);
+        }
+        if (act === "trust") {
+          const value = scope === "domain" ? (target.domain ?? target.sender) : target.sender;
+          const reply = await trustValue(value, target.accountId, (wider) =>
+            confirmTrust(value, wider),
+          );
+          return reply ?? { tone: "warn", text: "Nothing changed." };
+        }
+        if (toasts === null) return { tone: "error", text: "Failed. See the log." };
         const { pending } = await ready.promise;
         // A pending id of its own, as an announced mail has: the click then takes the toast's own steps and gates (blockPending).
         // Released after: spent, it would hold a slot for a day and push a live toast's button out at the cap.
         const id = pending.add({ accountId: target.accountId, sender: target.sender });
         try {
-          return await toasts.answer(
-            id,
-            scope,
-            recentAction(act, scope, settings.current.defaultAction),
-          );
+          return await toasts.answer(id, scope, recentAction(act));
         } finally {
           pending.release(id);
         }
@@ -2028,6 +2470,8 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
           rules: microsoftLanes,
           refused: refusedAddresses,
         });
+        const gmailSenders =
+          gmailLanes.size > 0 ? gmailSendersByDomain(entries, isOwn) : new Map<string, number>();
         return entries.map((entry) => {
           const gmail = gmailLanes.size > 0 ? gmailCover(entry, isOwn) : null;
           const isOwnSender = own !== undefined && isOwnEntry(entry, own);
@@ -2036,6 +2480,9 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
           return {
             ...entry,
             gmail,
+            ...(entry.match === "exactAddress"
+              ? {}
+              : { gmailSenders: gmailSenders.get(entry.value) ?? 0 }),
             outlook,
             own: isOwnSender,
             ...appliedFor(entry, isOwnSender, gmail, view, outlook),
@@ -2176,6 +2623,8 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         const onRemoved = async (): Promise<void> => {
           spamFilters.delete(accountId);
           recentMail.forget(accountId);
+          // The IMAP account's Sent queue and counters (Gmail and Outlook lanes forget theirs in mail-watchers.ts).
+          runtime?.sentUnblock.forget(accountId);
           await googleDeps.onAccountsChanged?.();
           manage?.notifyChanged();
         };
@@ -2249,6 +2698,22 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         }),
       }),
       pause: (value) => setPaused(value, "window"),
+      trusted: () => trusted.rows,
+      trustedAdd: async (typed, confirm) => {
+        const value = trustInput(typed);
+        if (value === null) {
+          return {
+            tone: "warn",
+            text: "That is not an address, or it is a shared mail provider's domain, which cannot be trusted as a whole. Trust its addresses one by one.",
+          };
+        }
+        const reply = await trustValue(value, undefined, (wider) => confirm(value, wider));
+        return reply ?? { tone: "warn", text: "Nothing changed." };
+      },
+      trustedRemove: async (value) => {
+        await trusted.remove(value);
+        log("trust-remove", { domain: domainOf(value) });
+      },
       quiet: () => quiet.rows,
       quietRemove: async (value) => {
         await quiet.remove(value);
@@ -2280,10 +2745,14 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         log("login-item", { on, now });
         if (now !== on) throw new Error("Windows did not take the change");
       },
-      saveSettings: async (next) => {
+      saveSettings: async (asked) => {
         const wasChecking = settings.current.checkUpdates;
+        const wasSent = settings.current.sentCheck;
+        // The page's switch says only on or off; "ask" from it is a page drawn before the first-start answer, which stands.
+        const next = asked.sentCheck === "ask" ? { ...asked, sentCheck: wasSent } : asked;
         await settings.save(next);
         log("settings", next);
+        sentModeChanged(wasSent, next.sentCheck);
         // Turned back on: ask after the first delay, not at the next daily tick.
         if (next.checkUpdates && !wasChecking) updates?.nudge();
       },
@@ -2325,61 +2794,7 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
         log("google-removed", { account: accountTag(accountId), reply });
         return reply;
       },
-      unblock: async (id) => {
-        const { store, engine, lanes, labels, accounts, own } = await ready.promise;
-        const removed = store.list().find((e) => e.id === id);
-        const value = removed?.value ?? "This sender";
-        // Read before the Unblock: a lane that is gone cannot take the address off, and its mail goes on being refused.
-        const stranded = strandedOnBlacklist(
-          value,
-          accounts.map((a) => a.id),
-          lanes,
-          (laneId) => store.getState(laneId),
-        );
-        const accountIds = lanes;
-        // The window reports every account's outcome itself; background notices would repeat it.
-        for (const accountId of accountIds) clicking.add(accountId);
-        let result: UnblockResult;
-        try {
-          result = await unblock({ store, engine, accountIds }, id);
-        } finally {
-          for (const accountId of accountIds) clicking.delete(accountId);
-        }
-        if (result.status === "unblocked") {
-          gmailSettled.clear();
-          for (const a of result.accounts) {
-            if (a.confirmed) gmailSettled.add(a.accountId);
-            else unsynced.add(a.accountId);
-          }
-        }
-        log("unblock", {
-          result: result.status,
-          confirmed:
-            result.status === "unblocked"
-              ? result.accounts.filter((a) => a.confirmed).length
-              : undefined,
-          accounts: result.status === "unblocked" ? result.accounts.length : undefined,
-        });
-        const outcome = describeUnblock(value, result, labels);
-        // A Gmail account with no lane keeps its filter: the person is told, or "unblocked" would read as done.
-        if (result.status !== "unblocked") return outcome;
-        // An address under a domain still on the list goes on being filed by that rule: "unblocked" alone would read as delivered.
-        const cover =
-          removed?.match === "exactAddress"
-            ? coveringEntry(store.list(), removed.value, own.get())
-            : null;
-        const withGmail =
-          outcome.text +
-          stillCoveredNote(cover) +
-          gmailSkippedNote(gmailSkipped) +
-          microsoftSkippedNote(microsoftSkipped);
-        return stranded
-          ? {
-              tone: "warn",
-              text: `${withGmail} It may still be on your MXroute blacklist, which refuses its mail: delete it in your MXroute panel.`,
-            }
-          : { ...outcome, text: withGmail };
-      },
+      unblock: (id) => unblockEntries([id]),
     });
     tray = new Tray(nativeImage.createFromPath(join(assets, "icon.ico")));
     tray.on("click", () => {
@@ -2392,6 +2807,8 @@ if (addAccountArg !== undefined && !app.requestSingleInstanceLock()) {
       runtime = current;
       updateTray();
       manage?.notifyChanged();
+      // Asked once, when there is a mailbox whose Sent folder it would read (FLAG-1: consent before the new use of mail data).
+      if (current.lanes.length > 0) sentConsent.start();
     });
     ready.promise.catch((error: unknown) => {
       log("start-failed", crashFields(error));

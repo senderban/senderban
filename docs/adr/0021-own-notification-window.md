@@ -52,11 +52,27 @@ selection box). Ali chose G: our own window (2026-12-01), prototype `senderban-p
    Windows 11 "Do not disturb" is not one of the documented states; whether the call reports it was not measured. So the Settings page
    gets a choice "Show new mail as: Senderban window | Windows notification" (`notificationStyle`, default `window`): a person who
    wants Do Not Disturb, Narrator or the Action Center for every mail picks the second.
+   **Amended 2026-12-13: a closed gate holds the mail; it no longer hands it to the native toast.** Measured on 0.4.1 the same
+   day: Windows answers 2 (busy) while a screen snip is being taken (14:33:14-18, Snipping Tool's capture overlay in front; its
+   editor in front read 5), and a mail announced at such a moment went to the native toast, which Windows kept off the screen
+   as well: no popup at all (log: `notice-gate state-2`, no `notice`; of the 27 gate readings in the log, 3 were 2 and 3 were 1).
+   Now a mail that meets a valid answer other than 5 waits in `NoticeHold` (`notice-hold.ts`): at most `NOTICE_HOLD_MAX` = 8
+   mails (one more takes the native toast, `notice-fallback reason: "hold"`), each at most `NOTICE_HOLD_MAX_MS` = 10 min (then
+   the native toast, `notice-release reason: "expired"`). While one waits the gate is asked every `NOTICE_HOLD_POLL_MS` = 2 s;
+   on 5 they go to the window oldest first, also before a new mail that finds the gate open. A failed or unavailable gate, or
+   the Settings choice changed to the Windows notification meanwhile, sends them to the native toast. A card in the window's
+   queue that finds the gate closed at its turn is handed back the same way (`notice-deferred`) and keeps the time it was first held, so the 10 minutes count from the first hold and it goes before younger held mails. A mail whose hand-over throws does not stop the rest of the batch. The `notice-hold` line names
+   the program in front by its file name only (`front`: lowercased ASCII `name.exe`, else `other` or `unknown`), read only
+   while a mail is held (point 8).
 8. **The FFI.** Electron has no API for this call. It is made through `koffi` (MIT, N-API, prebuilt binary in a per-platform
    package, no compiler and no download at install: its install script only tests the prebuilt binary and builds from the bundled
    source if that fails). Pinned exact to 3.3.8 (published 2026-11-13; 3.4.0 of 2026-11-30 was under a day old, install rule). It loads
    shell32 by its full path (`%SystemRoot%System32shell32.dll`; it is also a KnownDLL, so Windows maps the system copy whatever
-   the search path) and declares exactly one function; nothing else is called through it. If `koffi` fails to
+   the search path) and declares exactly one function for the gate. Since 2026-12-13 `foreground.ts` declares five more, only for
+   the log line of a held mail, user32 and kernel32 by full path as well: `GetForegroundWindow`, `GetWindowThreadProcessId`,
+   `OpenProcess` (with `PROCESS_QUERY_LIMITED_INFORMATION` alone), `QueryFullProcessImageNameW` (into a 32,767-unit buffer; a
+   longer path reads as unknown) and `CloseHandle` (on every path). Measured on this machine: `code.exe` read, 13.8 ms for the
+   first two readings with the load. Nothing else is called through it. If `koffi` fails to
    load (missing binary, a future Windows on ARM build) the gate reads as closed and every mail takes the native path, logged once
    (`notice-gate`, `result: "unavailable"`).
 9. **What stays native.** "N more new messages were not announced", the unreadable-sender and own-address notices, results of a
@@ -88,10 +104,14 @@ selection box). Ali chose G: our own window (2026-12-01), prototype `senderban-p
 - Timers: one `setTimeout` per visible card (at most 4), one for the page to draw, one for the linger minute, one for the hover
   bound; all cleared on close, pause, failure and quit; none for queued cards.
 - Gate: one shell32 call per announced mail and one per waiting card at its turn, 0.24-0.27 ms, synchronous, main process: 250 calls in
-  the worst burst are under 70 ms spread over the drain. koffi's first load: 21-82 ms in Node (performance review), once a session.
+  the worst burst are under 70 ms spread over the drain. While a mail is held: one more call every 2 s, at most 300 in its 10
+  minutes (about 75 ms), one timer, none when nothing is held. The hold keeps at most 8 mails whatever the account count, so at
+  50 accounts (`MAX_ACCOUNTS`) a burst while the gate is closed is 8 held and the rest native toasts, as before. One foreground
+  reading per held mail (at most 8 per hold). koffi's first load: 21-82 ms in Node (performance review), once a session.
   No new network request, no provider call: the window does nothing the toast did not.
 - Log: `notice` per card shown, with `waitMs` (announced to on screen) and `queued`; `notice-fallback` with its reason;
-  `notice-failed`; `notice-gate` when the answer changes. No address or subject.
+  `notice-failed`; `notice-gate` when the answer changes; `notice-hold` (`state`, `held`, `front`), `notice-release` (`reason`,
+  `mails`, `heldMs`), `notice-deferred`. No address or subject.
 
 ## Security
 

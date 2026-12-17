@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS } from "@senderban/core";
-import type { MailToast, Settings } from "@senderban/core";
+import type { MailToast, SentChoice, SentMatch, Settings } from "@senderban/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { Log } from "../src/log.js";
@@ -100,8 +100,14 @@ vi.mock("electron", () => {
   };
 });
 
-const { Notices, NOTICE_QUEUE_MAX, NOTICE_READY_MS, NOTICE_LINGER_MS, NOTICE_HOVER_MAX_MS } =
-  await import("../src/notices.js");
+const {
+  Notices,
+  NOTICE_CONFIRM_MIN_MS,
+  NOTICE_QUEUE_MAX,
+  NOTICE_READY_MS,
+  NOTICE_LINGER_MS,
+  NOTICE_HOVER_MAX_MS,
+} = await import("../src/notices.js");
 
 const ID = (n: number) => `0b8c4e1a-6f2d-4c3b-9a7e-${String(n).padStart(12, "0")}`;
 const mail = (n: number, over: Partial<MailToast> = {}): MailToast => ({
@@ -120,18 +126,39 @@ let gateOpen: boolean;
 let act: Mock<(id: string, scope: string, action: string) => Promise<ToastResult>>;
 let openRecent: Mock<() => void>;
 let fallback: Mock<(toast: MailToast) => void>;
+let defer: Mock<(toast: MailToast) => void>;
 let notice: Mock<(title: string, body: string) => void>;
 let log: Mock<Log>;
 let notices: InstanceType<typeof Notices>;
+let trust: Mock<(value: string, accountId: string | undefined) => Promise<ToastResult>>;
+let trustedSenders: Set<string>;
+let sentAct: Mock<
+  (
+    match: SentMatch,
+    choice: SentChoice,
+    confirmed: boolean,
+    laneId: string | null,
+  ) => Promise<ToastResult>
+>;
+let sentFallback: Mock<(match: SentMatch, unblocked: boolean) => void>;
+let consent: Mock<(on: boolean) => Promise<ToastResult>>;
+let consentDropped: Mock<() => void>;
 
 const make = () =>
   new Notices("C:/assets", {
     settings: () => settings,
     act,
+    trust,
+    trusted: (sender) => trustedSenders.has(sender),
     openRecent,
     fallback,
+    sentAct,
+    sentFallback,
+    consent,
+    consentDropped,
     notice,
     mayShow: () => gateOpen,
+    defer,
     log,
     onError: vi.fn(),
   });
@@ -171,9 +198,18 @@ beforeEach(() => {
   state.load = () => Promise.resolve();
   settings = { ...DEFAULT_SETTINGS, preferServerBlock: true };
   gateOpen = true;
+  trustedSenders = new Set();
+  trust = vi.fn(() => Promise.resolve<ToastResult>({ tone: "ok", text: "Trusted." }));
   act = vi.fn(() => Promise.resolve<ToastResult>({ tone: "ok", text: "Done." }));
   openRecent = vi.fn<() => void>();
   fallback = vi.fn<(toast: MailToast) => void>();
+  defer = vi.fn<(toast: MailToast) => void>();
+  sentAct = vi.fn(() => Promise.resolve<ToastResult>({ tone: "ok", text: "Done." }));
+  sentFallback = vi.fn<(match: SentMatch, unblocked: boolean) => void>();
+  consent = vi.fn((on: boolean) =>
+    Promise.resolve<ToastResult>({ tone: "ok", text: on ? "Turned on." : "Off." }),
+  );
+  consentDropped = vi.fn<() => void>();
   notice = vi.fn<(title: string, body: string) => void>();
   log = vi.fn<Log>();
   notices = make();
@@ -245,13 +281,14 @@ describe("Notices window", () => {
     expect(log).toHaveBeenCalledWith("notice-fallback", { reason: "queue" });
   });
 
-  it("asks the gate again when a waiting card's turn comes", () => {
+  it("asks the gate again when a waiting card's turn comes, and hands a turned-away card back to wait for it", () => {
     for (const n of [1, 2, 3, 4]) notices.show(mail(n));
     drawn();
     gateOpen = false;
     send({ type: "close", card: cards()[0]?.key });
-    expect(fallenBack()).toEqual([ID(4)]);
-    expect(log).toHaveBeenCalledWith("notice-fallback", { reason: "gate" });
+    expect(defer.mock.calls.map(([toast]) => toast.id)).toEqual([ID(4)]);
+    expect(fallenBack()).toEqual([]);
+    expect(log).toHaveBeenCalledWith("notice-deferred", {});
     expect(cards()).toHaveLength(2);
   });
 
@@ -301,6 +338,68 @@ describe("Notices window", () => {
     expect(cards()).toHaveLength(1);
     vi.advanceTimersByTime(8_000);
     expect(live()?.visible).toBe(false);
+  });
+
+  it("logs how long a card stayed, how long the pointer held it, and why it went", async () => {
+    settings = { ...settings, toastDuration: "short", confirmBlocks: true };
+    notices.show(mail(1));
+    drawn();
+    vi.advanceTimersByTime(8_000);
+    expect(log).toHaveBeenCalledWith("notice-closed", {
+      kind: "mail",
+      phase: "question",
+      tone: null,
+      shownMs: 8_000,
+      heldMs: 0,
+      reason: "timer",
+    });
+    // The pointer that clicked stays on the window: the outcome waits for it to leave.
+    notices.show(mail(2));
+    drawn();
+    send({ type: "hover", on: true });
+    send({ type: "act", card: cards()[0]?.key, act: "junk", scope: "address" });
+    await settle();
+    vi.advanceTimersByTime(60_000);
+    send({ type: "hover", on: false });
+    vi.advanceTimersByTime(8_000);
+    expect(log).toHaveBeenCalledWith("notice-closed", {
+      kind: "mail",
+      phase: "outcome",
+      tone: "ok",
+      shownMs: 68_000,
+      heldMs: 60_000,
+      reason: "timer",
+    });
+    notices.show(mail(3));
+    drawn();
+    vi.advanceTimersByTime(1_000);
+    send({ type: "close", card: cards()[0]?.key });
+    expect(log).toHaveBeenLastCalledWith("notice-closed", {
+      kind: "mail",
+      phase: "question",
+      tone: null,
+      shownMs: 1_000,
+      heldMs: 0,
+      reason: "closed",
+    });
+  });
+
+  it("logs a hold that ran out apart from a leave, and counts the whole hold", () => {
+    settings = { ...settings, toastDuration: "short" };
+    notices.show(mail(1));
+    drawn();
+    send({ type: "hover", on: true });
+    vi.advanceTimersByTime(NOTICE_HOVER_MAX_MS);
+    expect(log).toHaveBeenCalledWith("notice-hover-max", { cards: 1 });
+    vi.advanceTimersByTime(8_000);
+    expect(log).toHaveBeenCalledWith("notice-closed", {
+      kind: "mail",
+      phase: "question",
+      tone: null,
+      shownMs: NOTICE_HOVER_MAX_MS + 8_000,
+      heldMs: NOTICE_HOVER_MAX_MS,
+      reason: "timer",
+    });
   });
 
   it("moves nothing under the pointer: a new mail waits until it leaves", () => {
@@ -492,13 +591,31 @@ describe("Notices clicks", () => {
     expect(act).toHaveBeenCalledWith(ID(1), "domain", "trash");
   });
 
-  it("files a whole domain in the default folder when Block comes with it", async () => {
+  it("refuses a whole domain at the server when Block comes with it", async () => {
     notices.show(mail(1, { rejectsAtServer: true }));
     drawn();
     expect(cards()[0]?.acts).toEqual(["junk", "trash", "reject"]);
-    send({ type: "act", card: cards()[0]?.key, act: "reject", scope: "domain" });
+    const click = { type: "act", card: cards()[0]?.key, act: "reject", scope: "domain" };
+    send(click);
     await settle();
-    expect(act).toHaveBeenCalledWith(ID(1), "domain", "junk");
+    expect(act).not.toHaveBeenCalled();
+    expect((cards()[0] as { note?: string }).note).toContain("@deals.example");
+    // A double click is one click.
+    send(click);
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(NOTICE_CONFIRM_MIN_MS);
+    send(click);
+    await settle();
+    expect(act).toHaveBeenCalledExactlyOnceWith(ID(1), "domain", "reject");
+  });
+
+  it("blocks the sender alone at the first click", async () => {
+    notices.show(mail(1, { rejectsAtServer: true }));
+    drawn();
+    send({ type: "act", card: cards()[0]?.key, act: "reject", scope: "address" });
+    await settle();
+    expect(act).toHaveBeenCalledExactlyOnceWith(ID(1), "address", "reject");
   });
 
   it("maps Mute to the quiet choice", async () => {
@@ -512,7 +629,12 @@ describe("Notices clicks", () => {
   it.each([
     ["Block the card did not show", mail(1), "reject", "address"],
     ["Junk on a Gmail card", mail(1, { trashOnly: true }), "junk", "address"],
-    ["a whole domain on a Gmail card", mail(1, { trashOnly: true }), "trash", "domain"],
+    [
+      "a whole domain on a Gmail card without one",
+      mail(1, { trashOnly: true, domain: null }),
+      "trash",
+      "domain",
+    ],
     ["a whole domain the card greyed out", mail(1, { domain: null }), "junk", "domain"],
   ] as const)("refuses %s", async (_name, toast, verb, scope) => {
     notices.show(toast);
@@ -618,5 +740,252 @@ describe("Notices clicks", () => {
     send({ type: "act", card: key, act: "junk", scope: "address" }, event);
     await settle();
     expect(act).not.toHaveBeenCalled();
+  });
+});
+
+describe("Notices Trust", () => {
+  it("trusts the sender, or the whole domain when that is chosen", async () => {
+    notices.show(mail(1));
+    notices.show(mail(2));
+    drawn(520);
+    const [first, second] = cards().map((card) => card.key);
+    send({ type: "act", card: first, act: "trust", scope: "address" });
+    send({ type: "act", card: second, act: "trust", scope: "domain" });
+    await settle();
+    expect(trust.mock.calls.map(([value]) => value)).toEqual([mail(1).sender, "deals.example"]);
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("draws a trusted sender's card without buttons and takes no click from it", async () => {
+    trustedSenders.add(mail(1).sender);
+    notices.show(mail(1));
+    drawn();
+    expect(cards()[0]).toMatchObject({ trusted: true, acts: [] });
+    for (const name of ["junk", "trash", "mute", "trust"]) {
+      send({ type: "act", card: cards()[0]?.key, act: name, scope: "address" });
+    }
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+    expect(trust).not.toHaveBeenCalled();
+  });
+});
+
+describe("Notices Trust outcome", () => {
+  it("says a sender is trusted on the card, and logs a click on a card that is gone", async () => {
+    notices.show(mail(1));
+    drawn();
+    const click = { type: "act", card: cards()[0]?.key, act: "trust", scope: "address" };
+    send(click);
+    await settle();
+    expect(cards()[0]?.phase).toBe("done");
+    send({ type: "close", card: click.card });
+    send(click);
+    await settle();
+    expect(log).toHaveBeenCalledWith("notice-click", {
+      act: "trust",
+      scope: "address",
+      result: "gone",
+    });
+    expect(trust).toHaveBeenCalledTimes(1);
+  });
+});
+
+// "You wrote to someone you blocked" (.task/sent-unblock.md): the question on the same stack, its three choices, the second click that a
+// domain block's Trust needs, and what a card that cannot be shown becomes.
+describe("Notices sent-mail question", () => {
+  const entry = (n: number, match: "exactAddress" | "exactDomain", value: string) => ({
+    id: ID(100 + n),
+    match,
+    value,
+    action: "junk" as const,
+    createdAt: "2026-12-01T10:00:00.000Z",
+  });
+  const sentMatch = (kind: "address" | "domain" = "address"): SentMatch => ({
+    address: "friend@deals.example",
+    kind,
+    entries: [
+      kind === "address"
+        ? entry(1, "exactAddress", "friend@deals.example")
+        : entry(2, "exactDomain", "deals.example"),
+    ],
+    sentAt: Date.parse("2026-12-15T10:00:00.000Z"),
+    inTo: true,
+  });
+  const sentCards = () =>
+    cards() as unknown as {
+      key: string;
+      kind?: string;
+      phase: string;
+      note: string | null;
+      choices: { id: string }[];
+      result: { tone: string } | null;
+    }[];
+
+  it("draws the card with Unblock and Keep blocked for an address, Trust and Keep blocked for a domain", () => {
+    notices.showSent(sentMatch("address"));
+    notices.showSent(sentMatch("domain"));
+    drawn();
+    expect(sentCards().map((c) => [c.kind, c.choices.map((x) => x.id)])).toEqual([
+      ["sent", ["unblock", "keep"]],
+      ["sent", ["trust", "keep"]],
+    ]);
+  });
+
+  it("asks for what the card offered and nothing else", async () => {
+    notices.showSent(sentMatch("address"));
+    drawn();
+    send({ type: "sent", card: sentCards()[0]?.key, choice: "trust" });
+    await settle();
+    expect(sentAct).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith("notice-click", {
+      act: "trust",
+      scope: "sent",
+      result: "not-offered",
+    });
+  });
+
+  it("unblocks on one click and closes the card when it worked", async () => {
+    notices.showSent(sentMatch("address"));
+    drawn();
+    send({ type: "sent", card: sentCards()[0]?.key, choice: "unblock" });
+    await settle();
+    expect(sentAct).toHaveBeenCalledWith(sentMatch("address"), "unblock", false, null);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("keeps blocked and closes the card", async () => {
+    notices.showSent(sentMatch("address"));
+    drawn();
+    send({ type: "sent", card: sentCards()[0]?.key, choice: "keep" });
+    await settle();
+    expect(sentAct).toHaveBeenCalledWith(sentMatch("address"), "keep", false, null);
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("asks twice before a domain block's Trust takes the domain block off", async () => {
+    notices.showSent(sentMatch("domain"));
+    drawn();
+    const key = sentCards()[0]?.key;
+    send({ type: "sent", card: key, choice: "trust" });
+    await settle();
+    expect(sentAct).not.toHaveBeenCalled();
+    expect(sentCards()[0]?.note).toContain("@deals.example");
+    // A second click at once is a double click, not an answer.
+    send({ type: "sent", card: key, choice: "trust" });
+    await settle();
+    expect(sentAct).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(NOTICE_CONFIRM_MIN_MS);
+    send({ type: "sent", card: key, choice: "trust" });
+    await settle();
+    expect(sentAct).toHaveBeenCalledWith(sentMatch("domain"), "trust", true, null);
+    // Trust says so on the card.
+    expect(sentCards()[0]).toMatchObject({ phase: "done", result: { tone: "ok" } });
+  });
+
+  it("gives a mail card's act and a body click no way to reach a sent card", async () => {
+    notices.showSent(sentMatch("address"));
+    drawn();
+    const key = sentCards()[0]?.key;
+    send({ type: "act", card: key, act: "junk", scope: "address" });
+    send({ type: "open", card: key });
+    await settle();
+    expect(act).not.toHaveBeenCalled();
+    expect(openRecent).not.toHaveBeenCalled();
+    expect(sentCards()).toHaveLength(1);
+  });
+
+  it("hands a card the window cannot show to the plain notification", () => {
+    for (let n = 0; n < NOTICE_QUEUE_MAX + 5; n += 1) notices.showSent(sentMatch("address"));
+    expect(sentFallback).toHaveBeenCalledWith(sentMatch("address"), false);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("offers only Undo after an automatic unblock, with the lane, and closes when it worked", async () => {
+    notices.showSent(sentMatch("address"), "lane-1");
+    drawn();
+    expect(sentCards().map((c) => c.choices.map((x) => x.id))).toEqual([["undo"]]);
+    const key = sentCards()[0]?.key;
+    send({ type: "sent", card: key, choice: "unblock" });
+    await settle();
+    expect(sentAct).not.toHaveBeenCalled();
+    send({ type: "sent", card: key, choice: "undo" });
+    await settle();
+    expect(sentAct).toHaveBeenCalledWith(sentMatch("address"), "undo", false, "lane-1");
+    expect(live()?.visible).toBe(false);
+  });
+
+  it("tells the plain notification that an unblocked card is unblocked", () => {
+    for (let n = 0; n < NOTICE_QUEUE_MAX + 5; n += 1)
+      notices.showSent(sentMatch("address"), "lane-1");
+    expect(sentFallback).toHaveBeenCalledWith(sentMatch("address"), true);
+  });
+});
+
+describe("Notices consent card", () => {
+  const consentCards = () =>
+    cards() as unknown as {
+      key: string;
+      kind?: string;
+      address: string | null;
+      phase: string;
+      note: string | null;
+      choices: { id: string }[];
+      result: { tone: string; text: string } | null;
+    }[];
+
+  it("draws Turn on and Not now, names no one, says what is read, and has no timer of its own", () => {
+    notices.showConsent();
+    drawn();
+    const [card] = consentCards();
+    expect(card?.choices.map((c) => c.id)).toEqual(["turn-on", "not-now"]);
+    expect(card?.address).toBeNull();
+    expect(card?.note).toContain("recipients and the date");
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(consentCards()).toHaveLength(1);
+  });
+
+  it("Turn on saves yes and shows the outcome; a second click does nothing", async () => {
+    notices.showConsent();
+    drawn();
+    const key = consentCards()[0]?.key;
+    send({ type: "sent", card: key, choice: "turn-on" });
+    await settle();
+    expect(consent).toHaveBeenCalledWith(true);
+    expect(consentCards()[0]).toMatchObject({ phase: "done", result: { text: "Turned on." } });
+    send({ type: "sent", card: key, choice: "not-now" });
+    await settle();
+    expect(consent).toHaveBeenCalledTimes(1);
+  });
+
+  it("Not now, and closing the card unanswered, are off", async () => {
+    notices.showConsent();
+    drawn();
+    send({ type: "sent", card: consentCards()[0]?.key, choice: "not-now" });
+    await settle();
+    expect(consent).toHaveBeenLastCalledWith(false);
+    consent.mockClear();
+    notices.showConsent();
+    drawn();
+    const second = consentCards().find((c) => c.phase === "idle")?.key;
+    send({ type: "close", card: second });
+    await settle();
+    expect(consent).toHaveBeenCalledWith(false);
+  });
+
+  it("refuses a sent-card choice on the consent card and a consent choice on a sent card", async () => {
+    notices.showConsent();
+    drawn();
+    send({ type: "sent", card: consentCards()[0]?.key, choice: "unblock" });
+    await settle();
+    expect(consent).not.toHaveBeenCalled();
+    expect(sentAct).not.toHaveBeenCalled();
+  });
+
+  it("hands a card that cannot be shown back to be asked later, never to a Windows notification", () => {
+    for (let n = 0; n < NOTICE_QUEUE_MAX + 5; n += 1) notices.showConsent();
+    expect(consentDropped).toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(sentFallback).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
   });
 });

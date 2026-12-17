@@ -1,4 +1,4 @@
-import { GmailWatcher } from "@senderban/core";
+import { GmailWatcher, SentSeen, readGmailSent } from "@senderban/core";
 import type { Gate, GmailCursorStore, GmailGap } from "@senderban/core";
 import { gmailLogTag } from "./gmail-lanes.js";
 import type { GmailLane } from "./gmail-lanes.js";
@@ -32,6 +32,8 @@ export interface GmailWatchersDeps extends MailWatchersDeps {
   /** The Gmail polls' own gate (not the IMAP logins'): it bounds how many polls run at once. */
   readonly gate: Gate;
   readonly random?: () => number;
+  /** The domain "Domain" on a toast would block on the other accounts; null: not offered (no other account, free mail, own domain). */
+  readonly toastDomain: (sender: string) => string | null;
 }
 
 export type GmailWatchers = MailWatchers;
@@ -57,8 +59,19 @@ export function createGmailWatchers(deps: GmailWatchersDeps): GmailWatchers {
           ...(deps.random === undefined ? {} : { random: deps.random }),
           ...hooks,
         }),
-      // A Gmail filter takes a single address and Trash only (ADR 0009 point 6): no domain button, no Junk, no server refusal.
-      toast: () => ({ spamScore: null, domain: null, rejectsAtServer: false, trashOnly: true }),
+      // A Gmail filter takes a single address and Trash only (ADR 0009 point 6): no Junk, no server refusal. "Domain" is a rule on
+      // the other accounts plus this sender here.
+      toast: (sender) => ({
+        spamScore: null,
+        domain: deps.toastDomain(sender),
+        rejectsAtServer: false,
+        trashOnly: true,
+      }),
+      sentRead: (lane) => {
+        // One baseline for the life of this watcher: what is in Sent when it starts is not offered.
+        const seen = new SentSeen();
+        return (signal) => readGmailSent(lane.sent, seen, signal);
+      },
       forgetCursor: (laneId) => {
         deps.cursors.delete(laneId);
       },

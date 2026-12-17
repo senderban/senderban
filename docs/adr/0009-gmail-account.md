@@ -97,6 +97,12 @@ Desktop-app client and gives Senderban its client ID. No client ID or secret is 
    so with "Confirm each block" off a domain block that worked says nothing about it; with Confirm on the result leads with
    it as a warning. Every other miss stays a warning whatever the setting. Reason: a live test read the old "✓ … verified …
    Not blocked on Gmail" warning as a confirmation that the setting failed to switch off.
+   Amended 2026-12-14: "Whole domain" is offered wherever another account can carry a domain rule, a Gmail toast and a Gmail
+   row of Recent mail included. A domain click with a Gmail account signed in lists two entries: the domain (the other accounts)
+   and the clicked sender's address, which is what Gmail gets; no domain term is ever written to a Gmail filter. A Gmail toast
+   says so on its note line, the result says it, the domain's row on Blocked senders says in words how many of its addresses
+   Gmail holds (no warning pill), and unblocking the domain says which addresses are still listed. The list file's shape did not
+   change, so an earlier version reads it.
 
 ## Data
 

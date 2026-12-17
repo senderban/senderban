@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  GMAIL_DOMAIN_NOTE,
   GMAIL_MISSING_NOTE,
   NOTICE_FROM_MAX,
   NOTICE_FROM_SCORED_MAX,
   NOTICE_HEIGHT,
   NOTICE_IDENTITY_MAX,
+  CONSENT_NOTE,
   NoticeMessageSchema,
+  consentNoticeCard,
+  armedNote,
   mailboxLine,
   noticeCard,
   noticeIdentity,
+  sentNoticeCard,
 } from "../../src/index.js";
 import type { MailToast } from "../../src/index.js";
 
@@ -28,11 +33,17 @@ const mail = (over: Partial<MailToast> = {}): MailToast => ({
 });
 
 describe("noticeCard", () => {
+  it("gives a trusted sender no buttons, and says why", () => {
+    const { view, offer } = noticeCard(mail(), { preferServerBlock: true }, true);
+    expect(view).toMatchObject({ trusted: true, acts: [], note: "Trusted sender." });
+    expect(offer).toMatchObject({ acts: [], held: "trusted" });
+  });
+
   it("offers Junk and Trash and the whole domain on an IMAP mail without server refusal", () => {
     const { view, offer } = noticeCard(mail(), { preferServerBlock: true });
     expect(view.acts).toEqual(["junk", "trash"]);
     expect(view.domainChoice).toBe(true);
-    expect(offer).toEqual({ acts: ["junk", "trash"], domain: "deals.example" });
+    expect(offer).toEqual({ acts: ["junk", "trash"], domain: "deals.example", held: null });
     expect(view.name).toBe("Deals Weekly");
     expect(view.identity).toBe("deals.example");
     expect(view.from).toBe("offers@deals.example");
@@ -53,14 +64,23 @@ describe("noticeCard", () => {
     ).toEqual(["junk", "trash"]);
   });
 
-  it("holds a Gmail card to Trash, with no whole domain whatever the mail says, and says why", () => {
-    const { view, offer } = noticeCard(mail({ trashOnly: true, rejectsAtServer: true }), {
-      preferServerBlock: true,
-    });
+  it("holds a Gmail card to Trash, with no whole domain where no other account can carry it, and says why", () => {
+    const { view, offer } = noticeCard(
+      mail({ trashOnly: true, rejectsAtServer: true, domain: null }),
+      { preferServerBlock: true },
+    );
     expect(view.acts).toEqual(["trash"]);
     expect(view.domainChoice).toBe(false);
-    expect(offer).toEqual({ acts: ["trash"], domain: null });
+    expect(offer).toEqual({ acts: ["trash"], domain: null, held: null });
     expect(view.note).toBe(`${GMAIL_MISSING_NOTE}.`);
+  });
+
+  it("offers the whole domain on a Gmail card where the mail has one, and says what Gmail gets", () => {
+    const { view, offer } = noticeCard(mail({ trashOnly: true }), { preferServerBlock: true });
+    expect(view.acts).toEqual(["trash"]);
+    expect(view.domainChoice).toBe(true);
+    expect(offer.domain).not.toBeNull();
+    expect(view.note).toBe(`${GMAIL_DOMAIN_NOTE}.`);
   });
 
   it("greys out the whole domain where it must not be offered", () => {
@@ -72,7 +92,7 @@ describe("noticeCard", () => {
     // A free-mail sender's identity is the address, not the provider's domain.
     expect(view.identity).toBe("friend@gmail.com");
     // Said in words, not only by the grey box.
-    expect(view.note).toBe("Whole domain is not offered for gmail.com.");
+    expect(view.note).toBe("No domain option for gmail.com.");
   });
 
   it("shows the score with its level and says when it is over the person's limit", () => {
@@ -172,5 +192,123 @@ describe("NoticeMessageSchema", () => {
     ["no object", "act"],
   ])("refuses %s", (_name, message) => {
     expect(NoticeMessageSchema.safeParse(message).success).toBe(false);
+  });
+});
+
+const sentEntry = (match: "exactAddress" | "exactDomain" | "subdomains", value: string) => ({
+  id: "00000000-0000-4000-8000-000000000001",
+  match,
+  value,
+  action: "junk" as const,
+  createdAt: "2026-12-01T00:00:00.000Z",
+});
+
+describe("sentNoticeCard", () => {
+  it("asks an address block to Unblock or Keep blocked", () => {
+    const { view, offer } = sentNoticeCard({
+      address: "friend@example.com",
+      kind: "address",
+      entries: [sentEntry("exactAddress", "friend@example.com")],
+    });
+    expect(view).toMatchObject({
+      kind: "sent",
+      address: "friend@example.com",
+      choices: [
+        { id: "unblock", label: "Unblock" },
+        { id: "keep", label: "Keep blocked" },
+      ],
+    });
+    expect(offer.choices).toEqual(["unblock", "keep"]);
+  });
+
+  it("offers only Undo once an address block came off, and never for a domain block", () => {
+    const address = {
+      address: "friend@example.com",
+      kind: "address" as const,
+      entries: [sentEntry("exactAddress", "friend@example.com")],
+    };
+    const { view, offer } = sentNoticeCard(address, true);
+    expect(view).toMatchObject({ title: "Unblocked", choices: [{ id: "undo", label: "Undo" }] });
+    expect(offer.choices).toEqual(["undo"]);
+    const domain = sentNoticeCard(
+      { ...address, kind: "domain", entries: [sentEntry("exactDomain", "example.com")] },
+      true,
+    );
+    expect(domain.offer.choices).toEqual(["trust", "keep"]);
+  });
+
+  it("asks a domain block to trust this one address, never to unblock the domain", () => {
+    const match = {
+      address: "friend@shop.example.com",
+      kind: "domain" as const,
+      entries: [sentEntry("exactDomain", "shop.example.com")],
+    };
+    const { view, offer } = sentNoticeCard(match);
+    expect(offer.choices).toEqual(["trust", "keep"]);
+    expect(view.question).toContain("@shop.example.com");
+    expect(armedNote(match)).toBe("Click Trust again: all of @shop.example.com is unblocked.");
+  });
+
+  it("names the parent domain that is blocked, not the recipient's own domain", () => {
+    const match = {
+      address: "help@eu.corp.example",
+      kind: "domain" as const,
+      entries: [sentEntry("subdomains", "corp.example")],
+    };
+    expect(sentNoticeCard(match).view.question).toContain("@corp.example is blocked");
+    expect(armedNote(match)).toContain("all of @corp.example");
+    expect(armedNote(match)).not.toContain("eu.corp.example");
+  });
+
+  it("says the second Trust click unblocks every domain block it takes off", () => {
+    const match = {
+      address: "help@eu.corp.example",
+      kind: "domain" as const,
+      entries: [
+        sentEntry("subdomains", "corp.example"),
+        sentEntry("exactDomain", "eu.corp.example"),
+      ],
+    };
+    expect(armedNote(match)).toBe(
+      "Click Trust again: all of @corp.example and 1 more are unblocked.",
+    );
+  });
+
+  it("keeps a long address within the line, its domain whole", () => {
+    const address = `${"a".repeat(120)}@example.com`;
+    const { view } = sentNoticeCard({
+      address,
+      kind: "address",
+      entries: [sentEntry("exactAddress", address)],
+    });
+    expect(view.address?.length).toBeLessThanOrEqual(NOTICE_FROM_MAX);
+    expect(view.address?.endsWith("@example.com")).toBe(true);
+  });
+
+  it("takes the page's answer only as a card key and one of three fixed choices", () => {
+    const ok = { type: "sent", card: CARD, choice: "keep" };
+    expect(NoticeMessageSchema.safeParse(ok).success).toBe(true);
+    for (const bad of [
+      { ...ok, choice: "junk" },
+      { ...ok, card: "friend@example.com" },
+      { ...ok, extra: 1 },
+      { type: "sent", card: CARD },
+    ]) {
+      expect(NoticeMessageSchema.safeParse(bad).success).toBe(false);
+    }
+    for (const choice of ["turn-on", "not-now"]) {
+      expect(NoticeMessageSchema.safeParse({ ...ok, choice }).success).toBe(true);
+    }
+  });
+
+  it("the consent card names no one, offers Turn on first, and says what is read", () => {
+    const { view, offer } = consentNoticeCard();
+    expect(view.address).toBeNull();
+    expect(view.choices.map((c) => [c.id, c.label])).toEqual([
+      ["turn-on", "Turn on"],
+      ["not-now", "Not now"],
+    ]);
+    expect(offer.choices).toEqual(["turn-on", "not-now"]);
+    expect(CONSENT_NOTE).toContain("recipients and the date");
   });
 });

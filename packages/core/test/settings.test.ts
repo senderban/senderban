@@ -44,3 +44,24 @@ describe("checkUpdates", () => {
     expect(parsed.success && parsed.data.settings.checkUpdates).toBe(true);
   });
 });
+
+describe("sentCheck", () => {
+  it("starts as not asked, so no Sent folder is read before the person says yes", () => {
+    expect(DEFAULT_SETTINGS.sentCheck).toBe("ask");
+  });
+
+  it("is required on a save and takes only ask, on or off", () => {
+    const rest: Partial<typeof DEFAULT_SETTINGS> = { ...DEFAULT_SETTINGS };
+    delete rest.sentCheck;
+    expect(SettingsSchema.safeParse(rest).success).toBe(false);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, sentCheck: "yes" }).success).toBe(false);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, sentCheck: true }).success).toBe(false);
+  });
+
+  it("is not asked yet in a file written before 0.4.3", () => {
+    const rest: Partial<typeof DEFAULT_SETTINGS> = { ...DEFAULT_SETTINGS, sentCheck: "on" };
+    delete rest.sentCheck;
+    const parsed = SettingsFileSchema.safeParse({ version: 1, settings: rest });
+    expect(parsed.success && parsed.data.settings.sentCheck).toBe("ask");
+  });
+});

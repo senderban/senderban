@@ -25,6 +25,12 @@ export interface RecentMail {
  */
 export const RECENT_ACTS = ["junk", "trash", "reject", "mute"] as const;
 export type RecentAct = (typeof RECENT_ACTS)[number];
+/**
+ * A Recent row's buttons: the toast's, and "unblock" on a row whose sender is blocked (Ali 2026-12-14: a mistaken Block is taken
+ * back where it was made). Not a toast act: the notice window keeps RECENT_ACTS.
+ */
+export const RECENT_ROW_ACTS = [...RECENT_ACTS, "unblock", "trust", "untrust", "unmute"] as const;
+export type RecentRowAct = (typeof RECENT_ROW_ACTS)[number];
 
 /** The page asks for the rows; `refresh` is the person's Refresh button. Checked in the main process: the page is untrusted. */
 export const RecentRequestSchema = z.strictObject({ refresh: z.boolean() });
@@ -34,7 +40,7 @@ export const RecentRequestSchema = z.strictObject({ refresh: z.boolean() });
  */
 export const RecentActSchema = z.strictObject({
   key: z.uuid(),
-  act: z.enum(RECENT_ACTS),
+  act: z.enum(RECENT_ROW_ACTS),
   scope: z.enum(BLOCK_SCOPES),
 });
 

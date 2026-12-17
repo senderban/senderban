@@ -1,6 +1,9 @@
 import { parseAddress } from "../address.js";
 import { unlimited } from "../gate.js";
 import type { Gate } from "../gate.js";
+import type { SentMail } from "../sent/match.js";
+import { SentTicker } from "../sent/ticker.js";
+import type { SentReport } from "../sent/ticker.js";
 
 // Scale budget (per account, one device): 1 persistent IMAP connection; while idle only the library's
 // keepalive (about 12 DONE/NOOP/IDLE cycles per hour, derived from imapflow's 300 s socketTimeout, wire count
@@ -33,6 +36,17 @@ export const CONNECT_SLOT_MS = 60_000;
 export const DEFAULT_BACKOFF = { baseMs: 1_000, maxMs: 300_000, stableMs: 30_000 } as const;
 /** Messages fetched per `exists`. More than this in one gap means a burst; the watcher announces few anyway. */
 export const FETCH_LIMIT = 200;
+/**
+ * The Sent folder is looked at (`STATUS`, one command on the open connection) at connect, then every this long, and after a drain at
+ * most once per SENT_DRAIN_MIN_MS. Unit: milliseconds. One timer per account, set again after each look: 288 looks a day when quiet,
+ * 1,728 at most (1,440 drain looks with a mail every minute, plus the 288 timed looks, which do not wait for SENT_DRAIN_MIN_MS; S4 of
+ * .task/sent-unblock.md). Each look is DONE + STATUS + IDLE on the open connection. The caller's `tick` sends no command while the
+ * feature is off or the block list is empty. 5 min as the Gmail and Outlook readers (every fifth 60 s poll): at 25 min a reply to a
+ * blocked address was told up to 17 min late (live MXroute test 2026-12-17, sent-match 11:24:56 after the timed look).
+ */
+export const SENT_CHECK_MS = 5 * 60_000;
+/** The least time between two drain-triggered looks at Sent. Unit: milliseconds. */
+export const SENT_DRAIN_MIN_MS = 60_000;
 
 export type GapReason = "burst" | "unreadable" | "renumbered";
 
@@ -109,6 +123,13 @@ export interface RecentRow {
   readonly deliveredAt: number | null;
 }
 
+/** Where the Sent folder stands (`STATUS`), for the sent-mail reader. */
+export interface SentStatus {
+  readonly path: string;
+  readonly uidValidity: string;
+  readonly uidNext: number;
+}
+
 export interface MailboxSession {
   readonly uidValidity: string;
   readonly uidNext: number;
@@ -121,6 +142,13 @@ export interface MailboxSession {
   /** Messages with uid > `uid`, ascending. IMAP `n:*` returns the last message even when n is past it; callers must not trust the range. */
   /** The newest rows after `uid`, oldest first. A row with no usable From counts towards FETCH_LIMIT too. */
   fetchSince(uid: number): Promise<IncomingRow[]>;
+  /**
+   * `STATUS` of the Sent folder on this connection, which leaves the INBOX selected. Null: no Sent folder or the server said no.
+   * Absent on a session that cannot.
+   */
+  sentStatus?(): Promise<SentStatus | null>;
+  /** The mails of this session's folder after `uid` (a session opened on Sent: `ImapConnection.mailbox`), oldest first. */
+  readSentSince?(uid: number): Promise<SentMail[]>;
   onExists(listener: () => void): void;
   /** Called once when the connection is gone, with the cause when there is one. */
   onClose(listener: (cause: Error | null) => void): void;
@@ -194,6 +222,17 @@ export interface WatcherOptions {
     refused?: boolean,
   ) => void;
   readonly maxPerDrain?: number;
+  /**
+   * The Sent reader ("you wrote to someone you blocked", .task/sent-unblock.md S5e). `tick` is one look through the open session
+   * (`ImapSentReader.tick`); its failure never touches the INBOX connection's state. Absent: Sent is not watched.
+   */
+  readonly sent?: {
+    readonly tick: (
+      session: MailboxSession,
+      signal: AbortSignal,
+    ) => Promise<{ readonly mails: readonly SentMail[] }>;
+    readonly onReport: (report: SentReport) => void;
+  };
   readonly backoff?: { readonly baseMs: number; readonly maxMs: number; readonly stableMs: number };
   /** Injectable for tests; returns [0, 1). */
   readonly random?: () => number;
@@ -304,11 +343,33 @@ export class AccountWatcher {
   private recentRead: Promise<RecentRow[]> | null = null;
   /** A Recent read hit a mail too large to read: the cursor and the time then (RECENT_TOO_LARGE_MAILS, RECENT_TOO_LARGE_MS). */
   private recentTooLarge: { readonly lastUid: number; readonly at: number } | null = null;
+  private readonly sentTicker: SentTicker | null;
+  /** The connection the Sent look runs on (set by `sentTurn`, read by the ticker's reader). */
+  private sentSession: MailboxSession | null = null;
+  private sentAbort: AbortController | null = null;
+  private sentTimer: ReturnType<typeof setTimeout> | null = null;
+  private sentRunning = false;
+  private sentLastAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly options: WatcherOptions) {
     this.backoff = options.backoff ?? DEFAULT_BACKOFF;
     this.maxPerDrain = options.maxPerDrain ?? DEFAULT_MAX_PER_DRAIN;
     this.random = options.random ?? Math.random;
+    const sent = options.sent;
+    this.sentTicker =
+      sent === undefined
+        ? null
+        : new SentTicker({
+            every: 1,
+            read: async (signal) => {
+              const session = this.sentSession;
+              if (session === null) return { mails: [], failure: null };
+              const tick = await sent.tick(session, signal);
+              return { mails: tick.mails, failure: null };
+            },
+            onReport: sent.onReport,
+            ...(options.now === undefined ? {} : { now: options.now }),
+          });
   }
 
   get current(): WatcherState {
@@ -404,6 +465,45 @@ export class AccountWatcher {
     this.retryTimer = null;
     this.stableTimer = null;
     this.drainAgain = false;
+    // Every end of a connection (stop, failure, reconnect) ends the Sent look that runs on it and its timer.
+    if (this.sentTimer !== null) clearTimeout(this.sentTimer);
+    this.sentTimer = null;
+    this.sentAbort?.abort();
+    this.sentAbort = null;
+    this.sentSession = null;
+  }
+
+  /**
+   * One look at Sent through `session`. Never throws and never fails the connection: the ticker keeps its own failure count. One at a
+   * time; a drain-triggered look waits SENT_DRAIN_MIN_MS since the last, a timed or first one does not.
+   */
+  private async sentTurn(epoch: number, session: MailboxSession, force: boolean): Promise<void> {
+    if (this.sentTicker === null || this.sentRunning || epoch !== this.epoch) return;
+    const now = (this.options.now ?? Date.now)();
+    if (!force && now - this.sentLastAt < SENT_DRAIN_MIN_MS) return;
+    this.sentLastAt = now;
+    this.sentRunning = true;
+    const controller = new AbortController();
+    this.sentAbort = controller;
+    this.sentSession = session;
+    try {
+      await this.sentTicker.turn(controller.signal, now);
+    } finally {
+      this.sentRunning = false;
+      if (this.sentAbort === controller) this.sentAbort = null;
+    }
+  }
+
+  /** The next look at Sent, set again after each one (never a repeating timer: a slow look must not pile up). */
+  private armSentTimer(epoch: number, session: MailboxSession): void {
+    if (this.sentTicker === null) return;
+    this.sentTimer = setTimeout(() => {
+      this.sentTimer = null;
+      if (epoch !== this.epoch) return;
+      void this.sentTurn(epoch, session, true).finally(() => {
+        if (epoch === this.epoch) this.armSentTimer(epoch, session);
+      });
+    }, SENT_CHECK_MS);
   }
 
   private async connectOnce(): Promise<void> {
@@ -442,6 +542,9 @@ export class AccountWatcher {
     this.stableTimer = setTimeout(() => {
       this.failures = 0;
     }, this.backoff.stableMs);
+    // The first look at Sent takes its baseline; the timer then keeps looking while the connection lives.
+    void this.sentTurn(epoch, session, true);
+    this.armSentTimer(epoch, session);
   }
 
   /** Waits for a login slot, then connects with a deadline so one stuck login cannot hold a slot for good. */
@@ -490,6 +593,8 @@ export class AccountWatcher {
       return;
     }
     if (this.drainEpoch === epoch) this.drainEpoch = -1;
+    // New mail came in: the person may have written in the meantime. At most one look a minute.
+    void this.sentTurn(epoch, session, false);
   }
 
   /** A method, so the compiler does not assume the flag is still false after an await. */

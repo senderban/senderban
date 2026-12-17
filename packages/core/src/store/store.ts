@@ -139,6 +139,16 @@ export class Store {
     return removed;
   }
 
+  /** Several entries in one transaction (one commit, not one per entry); the ids that were on the list. */
+  removeMany(ids: readonly string[]): string[] {
+    return inTransaction(this.#db, () => {
+      const statement = this.#db.prepare("DELETE FROM entries WHERE id = ?");
+      const removed = ids.filter((id) => statement.run(id).changes > 0);
+      if (removed.length > 0) this.#listCache = null;
+      return removed;
+    });
+  }
+
   list(): Blocklist {
     if (this.#listCache !== null) return this.#listCache;
     const rows = this.#db.prepare("SELECT * FROM entries ORDER BY created_at, id").all();

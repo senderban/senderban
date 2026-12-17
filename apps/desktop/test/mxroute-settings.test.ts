@@ -20,6 +20,7 @@ const {
   loadMxrouteKeys,
   migrateMxrouteKeys,
   mxrouteGroups,
+  blacklistRecord,
   strandedOnBlacklist,
   removeMxroute,
   saveMxroute,
@@ -378,6 +379,50 @@ describe("strandedOnBlacklist", () => {
   it("says so when the record cannot be read", () => {
     const broken = () => ({ adapterId: "mxroute", data: { nonsense: true } });
     expect(strandedOnBlacklist(VALUE, ["a"], ["a"], broken)).toBe(true);
+  });
+});
+
+describe("blacklistRecord", () => {
+  const entryOf = (value: string) => ({
+    id: "6f1c1a52-7f0e-4c55-9d2a-3b0f4a9e1c10",
+    match: "exactAddress",
+    value,
+    action: "reject",
+    createdAt: "2026-10-30T00:00:00.000Z",
+  });
+  const lane = (applied: string[], theirs: string[] = []) => ({
+    adapterId: "mxroute",
+    data: {
+      domain: "example.com",
+      applied: applied.map(entryOf),
+      rejected: [],
+      theirs: theirs.map(entryOf),
+    },
+  });
+
+  it("answers for many values from one read of each lane's state", () => {
+    const getState = vi.fn((id: string) =>
+      id === "a.mxroute" ? lane(["x@one.example"], ["k@two.example"]) : undefined,
+    );
+    const record = blacklistRecord(["a", "b"], ["b"], getState);
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(record.stranded("x@one.example")).toBe(true);
+    expect(record.stranded("y@one.example")).toBe(false);
+    expect(record.kept("k@two.example")).toBe(true);
+    expect(record.kept("x@one.example")).toBe(false);
+    // Asking again reads nothing more.
+    expect(getState).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a lane that is running as not stranded, and an unreadable record as holding everything", () => {
+    const live = blacklistRecord(["a"], ["a.mxroute"], () => lane(["x@one.example"]));
+    expect(live.stranded("x@one.example")).toBe(false);
+    const broken = blacklistRecord(["a"], [], () => ({
+      adapterId: "mxroute",
+      data: { nonsense: true },
+    }));
+    expect(broken.stranded("anything@one.example")).toBe(true);
+    expect(broken.kept("anything@one.example")).toBe(false);
   });
 });
 

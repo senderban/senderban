@@ -19,6 +19,7 @@ import {
   MxrouteKeyRefSchema,
   SERVER_PRESETS,
   QuietEntrySchema,
+  TrustInputSchema,
   isVouchedServer,
   SettingsSchema,
   LoginItemSchema,
@@ -42,13 +43,14 @@ import type {
   MxrouteKeyRef,
   BlockScope,
   QuietRow,
-  RecentAct,
+  RecentRowAct,
   Settings,
   SpamFilter,
 } from "@senderban/core";
 import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import type { AccountAddResult } from "./add-account.js";
+import { namedList } from "./entry-names.js";
 import type {
   GoogleClientReply,
   GooglePageState,
@@ -113,6 +115,8 @@ export interface ManageOutcome {
  */
 export type ManageEntry = BlockEntry & {
   readonly gmail: "trash" | "no" | null;
+  /** A domain entry only: how many listed addresses under it a Gmail account holds a filter for. */
+  readonly gmailSenders?: number;
   /** What a signed-in Microsoft account does with the entry (ADR 0013); `null`: no Microsoft account, say nothing. */
   readonly outlook: "exact" | "wide" | "no" | null;
   readonly own: boolean;
@@ -236,7 +240,24 @@ export interface ManageHandlers {
   /** The Recent mail rows (recent-mail.ts): a provider is read only when what is held of it is older than its time. */
   readonly recent: (refresh: boolean) => Promise<RecentView>;
   /** A row's button: blocks or mutes the sender (or its domain) behind `key`, through the same steps as the toast's button. */
-  readonly recentAct: (key: string, act: RecentAct, scope: BlockScope) => Promise<RecentActReply>;
+  readonly recentAct: (
+    key: string,
+    act: RecentRowAct,
+    scope: BlockScope,
+    confirmDomain: (domain: string) => Promise<boolean>,
+    /** Asked when trusting `value` must take off a domain block that reaches more than it. */
+    confirmTrust: (value: string, domains: readonly string[]) => Promise<boolean>,
+    /** Asked when Untrust or Unmute takes off an entry for a whole domain, which covers every sender there: all of them, named. */
+    confirmRemoval: (kind: "trust" | "mute", domains: readonly string[]) => Promise<boolean>,
+  ) => Promise<RecentActReply>;
+  /** The Trusted senders list, and one entry off it (ADR 0022). */
+  readonly trusted: () => readonly QuietRow[];
+  readonly trustedRemove: (value: string) => Promise<void>;
+  /** A typed address or domain onto the Trusted list; `confirm` asks before a wider domain block comes off. */
+  readonly trustedAdd: (
+    typed: string,
+    confirm: (value: string, domains: readonly string[]) => Promise<boolean>,
+  ) => Promise<RecentActReply>;
   /** The window closed: the Recent rows' click keys are let go. */
   readonly recentClosed: () => void;
   /** A handler threw: the log gets the channel and a sanitised message, the page a generic failure. */
@@ -337,6 +358,13 @@ export class ManageWindow {
     ipcMain.handle("manage:quiet", (event) => this.#quiet(event));
     ipcMain.handle("manage:quiet-remove", (event, value: unknown) =>
       this.#quietRemove(event, value),
+    );
+    ipcMain.handle("manage:trusted", (event) =>
+      this.#trusted(event) ? this.#handlers.trusted() : null,
+    );
+    ipcMain.handle("manage:trusted-add", (event, value: unknown) => this.#trustedAdd(event, value));
+    ipcMain.handle("manage:trusted-remove", (event, value: unknown) =>
+      this.#trustedRemove(event, value),
     );
     ipcMain.handle("manage:spam-filter", (event, value: unknown) =>
       this.#saveSpamFilter(event, value),
@@ -512,9 +540,63 @@ export class ManageWindow {
     const { key, act, scope } = parsed.data;
     this.#recentActing = true;
     try {
-      return await this.#step(() => this.#handlers.recentAct(key, act, scope));
+      return await this.#step(() =>
+        this.#handlers.recentAct(
+          key,
+          act,
+          scope,
+          (domain) =>
+            this.#ask({
+              message: `Block every sender at @${domain}?`,
+              detail:
+                "The server refuses all mail from this domain. Refused mail is not kept, so it cannot be recovered. Unblock stops the refusing for later mail.",
+              yes: "Block domain",
+            }),
+          (value, domains) => this.#askTrust(value, domains),
+          (kind, domains) =>
+            this.#ask({
+              message:
+                kind === "trust"
+                  ? `Remove the trust in the whole ${domains.length === 1 ? "domain" : "domains"} ${namedList(domains)}?`
+                  : `Remove the mute on the whole ${domains.length === 1 ? "domain" : "domains"} ${namedList(domains)}?`,
+              detail:
+                kind === "trust"
+                  ? "Every sender there can be blocked again."
+                  : "Every sender there will notify you again.",
+              yes: kind === "trust" ? "Remove trust" : "Remove mute",
+            }),
+        ),
+      );
     } catch (error) {
       this.#handlers.onError("manage:recent-act", error);
+      return { tone: "error", text: "Something went wrong. See the log." };
+    } finally {
+      this.#recentActing = false;
+    }
+  }
+
+  #askTrust(value: string, domains: readonly string[]): Promise<boolean> {
+    return this.#ask({
+      message: `Trust ${value}?`,
+      detail: `This removes the block on every sender at @${domains.join(" and @")}, not only this one.`,
+      yes: "Trust and unblock",
+    });
+  }
+
+  /** One add at a time, under the Recent buttons' flag: both take entries off and ask the same question. */
+  async #trustedAdd(event: IpcMainInvokeEvent, value: unknown): Promise<RecentActReply | null> {
+    if (!this.#trusted(event)) return null;
+    // Said, not null: the page would tell the person to look in a log where nothing was written.
+    if (this.#recentActing) return { tone: "warn", text: "Another action is running. Try again." };
+    const parsed = TrustInputSchema.safeParse(value);
+    if (!parsed.success) return { tone: "warn", text: "Enter an address or a domain." };
+    this.#recentActing = true;
+    try {
+      return await this.#step(() =>
+        this.#handlers.trustedAdd(parsed.data, (name, domains) => this.#askTrust(name, domains)),
+      );
+    } catch (error) {
+      this.#handlers.onError("manage:trusted-add", error);
       return { tone: "error", text: "Something went wrong. See the log." };
     } finally {
       this.#recentActing = false;
@@ -548,6 +630,22 @@ export class ManageWindow {
       return "removed";
     } catch (error) {
       this.#handlers.onError("manage:quiet-remove", error);
+      return "failed";
+    }
+  }
+
+  async #trustedRemove(
+    event: IpcMainInvokeEvent,
+    value: unknown,
+  ): Promise<"removed" | "denied" | "invalid" | "failed"> {
+    if (!this.#trusted(event)) return "denied";
+    const parsed = QuietEntrySchema.safeParse(value);
+    if (!parsed.success) return "invalid";
+    try {
+      await this.#step(() => this.#handlers.trustedRemove(parsed.data));
+      return "removed";
+    } catch (error) {
+      this.#handlers.onError("manage:trusted-remove", error);
       return "failed";
     }
   }

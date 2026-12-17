@@ -17,6 +17,7 @@ const CHOSEN: Settings = {
   toastDuration: "short",
   notificationStyle: "windows",
   checkUpdates: false,
+  sentCheck: "on",
 };
 
 let dir: string;
@@ -61,7 +62,12 @@ describe("SettingsStore", () => {
     const store = new SettingsStore(path);
     const unreadable = vi.fn();
     await store.load(unreadable);
-    expect(store.current).toEqual({ ...CHOSEN, checkUpdates: true, notificationStyle: "window" });
+    expect(store.current).toEqual({
+      ...CHOSEN,
+      checkUpdates: true,
+      notificationStyle: "window",
+      sentCheck: "ask",
+    });
     expect(unreadable).not.toHaveBeenCalled();
   });
 
@@ -73,8 +79,18 @@ describe("SettingsStore", () => {
     const store = new SettingsStore(path);
     const unreadable = vi.fn();
     await store.load(unreadable);
-    expect(store.current).toEqual({ ...CHOSEN, notificationStyle: "window" });
+    expect(store.current).toEqual({ ...CHOSEN, notificationStyle: "window", sentCheck: "ask" });
     expect(unreadable).not.toHaveBeenCalled();
+  });
+
+  it("reads a 0.4 file, which has no Sent choice, as not asked yet (nothing is read until the person says yes)", async () => {
+    writeFileSync(
+      path,
+      '{"version":1,"settings":{"defaultAction":"trash","preferServerBlock":true,"confirmBlocks":true,"toastDuration":"short","notificationStyle":"windows","checkUpdates":false}}',
+    );
+    const store = new SettingsStore(path);
+    await store.load(vi.fn());
+    expect(store.current).toEqual({ ...CHOSEN, sentCheck: "ask" });
   });
 
   it.each([

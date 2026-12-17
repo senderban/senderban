@@ -11,6 +11,8 @@ const stEls = {
   confirm: document.getElementById("setting-confirm"),
   updates: document.getElementById("setting-updates"),
   updatesText: document.getElementById("setting-updates-text"),
+  sent: document.getElementById("setting-sent"),
+  sentText: document.getElementById("setting-sent-text"),
   confirmText: document.getElementById("setting-confirm-text"),
   status: document.getElementById("settings-status"),
   startupCard: document.getElementById("settings-startup-card"),
@@ -50,6 +52,9 @@ function stDraw() {
   stEls.confirmText.textContent = stWanted.confirmBlocks ? "On" : "Off";
   stEls.updates.checked = stWanted.checkUpdates;
   stEls.updatesText.textContent = stWanted.checkUpdates ? "On" : "Off";
+  // "ask" (not answered yet) reads nothing, so it shows as off.
+  stEls.sent.checked = stWanted.sentCheck === "on";
+  stEls.sentText.textContent = stWanted.sentCheck === "on" ? "On" : "Off";
 }
 
 // One save at a time: quick clicks cost one write in flight plus one with the last choice, not one write per click.
@@ -99,6 +104,9 @@ stEls.confirm.addEventListener("change", () => {
 });
 stEls.updates.addEventListener("change", () => {
   stChange({ checkUpdates: stEls.updates.checked });
+});
+stEls.sent.addEventListener("change", () => {
+  stChange({ sentCheck: stEls.sent.checked ? "on" : "off" });
 });
 
 // Start at sign-in lives in Windows, not in the settings file: read it each time the page opens, write it on its own channel.

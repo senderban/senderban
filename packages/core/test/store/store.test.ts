@@ -99,6 +99,19 @@ describe("block list", () => {
     b.close();
   });
 
+  it("removes several entries in one go and says which were there", () => {
+    const store = new Store(openDatabase(tempFile()));
+    const a = store.add(entry("a@example.com"));
+    const b = store.add(entry("b@example.com"));
+    const c = store.add(entry("c@example.com"));
+    if (!a.ok || !b.ok || !c.ok) throw new Error("add failed");
+    const gone = "0b8c4e1a-6f2d-4c3b-9a7e-5d1f3b2a4c6e";
+    expect(store.removeMany([a.entry.id, gone, c.entry.id])).toEqual([a.entry.id, c.entry.id]);
+    expect(store.list().map((e) => e.value)).toEqual(["b@example.com"]);
+    expect(store.removeMany([gone])).toEqual([]);
+    store.close();
+  });
+
   it("reads and validates the list once until it changes, and hands out a copy nobody can edit", () => {
     const store = new Store(openDatabase(":memory:"));
     const added = store.add(entry("a@example.com"));

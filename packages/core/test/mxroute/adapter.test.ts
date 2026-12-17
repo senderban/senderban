@@ -6,6 +6,8 @@ import {
   MXROUTE_MAX_CHANGES_PER_ROUND,
   MxrouteAdapter,
   initialMxrouteState,
+  mxrouteStateHolds,
+  mxrouteStateKeeps,
   mxrouteStateValues,
   mxrouteLaneId,
 } from "../../src/mxroute/adapter.js";
@@ -85,7 +87,7 @@ describe("mxrouteLaneId", () => {
 });
 
 describe("MxrouteAdapter plan", () => {
-  it("mirrors single addresses only; domain entries stay with Sieve", async () => {
+  it("mirrors refused addresses and domains", async () => {
     const { adapter } = setup();
     const list = [
       entry("exactAddress", "spam@example.com"),
@@ -95,6 +97,8 @@ describe("MxrouteAdapter plan", () => {
     const plan = await adapter.plan(list, initialMxrouteState("example.com"));
     expect(plan.changes.map((c) => [c.kind, c.entry.value])).toEqual([
       ["create", "spam@example.com"],
+      ["create", "bulk.example"],
+      ["create", "ads.example"],
     ]);
     expect(plan.accountId).toBe(LANE);
   });
@@ -180,7 +184,7 @@ describe("MxrouteAdapter.retire", () => {
         add: (_domain, value) => {
           adds.push(value);
           adapter.retire();
-          return Promise.resolve();
+          return Promise.resolve("added" as const);
         },
         remove: () => Promise.resolve(),
       },
@@ -319,6 +323,200 @@ describe("MxrouteAdapter apply", () => {
   });
 });
 
+describe("MxrouteAdapter whole domains", () => {
+  const methods = (fake: FakeMxroute) => fake.calls.map((c) => c.method);
+
+  it("writes a refused domain as *@domain and takes it back on unblock", async () => {
+    const { fake, adapter } = setup();
+    const added = await sync(
+      adapter,
+      [entry("subdomains", "spam.example.org")],
+      initialMxrouteState("example.com"),
+    );
+    expect(fake.entries.has("*@spam.example.org")).toBe(true);
+    expect((await adapter.verify(added.result.state)).drifted).toBe(false);
+    expect(mxrouteStateValues(added.result.state)).toEqual(new Set(["spam.example.org"]));
+
+    const removed = await sync(adapter, [], added.result.state);
+    expect(removed.result.failed).toEqual([]);
+    expect(fake.entries.has("*@spam.example.org")).toBe(false);
+  });
+
+  it("leaves alone a domain entry the person had written before", async () => {
+    const { fake, adapter } = setup();
+    fake.entries.add("*@spam.example.org");
+    const added = await sync(
+      adapter,
+      [entry("subdomains", "spam.example.org")],
+      initialMxrouteState("example.com"),
+    );
+    expect(methods(fake)).not.toContain("POST");
+    expect(added.result.applied).toBe(1);
+    expect(mxrouteStateHolds(added.result.state, "spam.example.org")).toBe(false);
+    expect(mxrouteStateValues(added.result.state)).toEqual(new Set(["spam.example.org"]));
+    expect(
+      (await adapter.plan([entry("subdomains", "spam.example.org")], added.result.state)).changes,
+    ).toEqual([]);
+
+    const before = fake.calls.length;
+    const removed = await sync(adapter, [], added.result.state);
+    expect(fake.calls).toHaveLength(before);
+    expect(fake.entries.has("*@spam.example.org")).toBe(true);
+    expect(mxrouteStateValues(removed.result.state)).toEqual(new Set());
+  });
+
+  it("reports a domain entry of the person's that they deleted in the panel, and writes it as ours at the next domain write", async () => {
+    const { fake, adapter } = setup();
+    fake.entries.add("*@spam.example.org");
+    const first = [entry("subdomains", "spam.example.org")];
+    const added = await sync(adapter, first, initialMxrouteState("example.com"));
+    expect(mxrouteStateHolds(added.result.state, "spam.example.org")).toBe(false);
+    expect((await adapter.verify(added.result.state)).drifted).toBe(false);
+
+    // The person deletes their own entry in the MXroute panel: mail from the domain is no longer refused.
+    fake.entries.delete("*@spam.example.org");
+    const drift = await adapter.verify(added.result.state);
+    expect(drift.drifted).toBe(true);
+    expect(drift.detail).toContain("missing");
+
+    // The next round that writes a domain reads the blacklist first: the entry is no longer theirs, so the next plan creates it.
+    const second = [...first, entry("subdomains", "other.example.org")];
+    const next = await sync(adapter, second, added.result.state);
+    expect(fake.entries.has("*@other.example.org")).toBe(true);
+    const again = await adapter.plan(second, next.result.state);
+    expect(again.changes.map((c) => [c.kind, c.entry.value])).toEqual([
+      ["create", "spam.example.org"],
+    ]);
+    const healed = await adapter.apply(again);
+    expect(fake.entries.has("*@spam.example.org")).toBe(true);
+    expect(mxrouteStateHolds(healed.state, "spam.example.org")).toBe(true);
+  });
+
+  it("does not take an entry of the person's for ours on an empty read of the blacklist", async () => {
+    const { fake, adapter } = setup();
+    fake.entries.add("*@spam.example.org");
+    const first = [entry("subdomains", "spam.example.org")];
+    const added = await sync(adapter, first, initialMxrouteState("example.com"));
+    expect(mxrouteStateHolds(added.result.state, "spam.example.org")).toBe(false);
+
+    // The panel answers an empty list (a blank answer, whatever the cause) while the entry is still there.
+    const onPanel = [...fake.entries];
+    fake.entries.clear();
+    const second = [...first, entry("subdomains", "other.example.org")];
+    const next = await sync(adapter, second, added.result.state);
+    for (const value of onPanel) fake.entries.add(value);
+    expect(mxrouteStateHolds(next.result.state, "spam.example.org")).toBe(false);
+    expect(
+      (await adapter.plan(second, next.result.state)).changes.map((c) => c.entry.value),
+    ).not.toContain("spam.example.org");
+  });
+
+  it("still writes the addresses of a round when the blacklist cannot be read for its domain", async () => {
+    const { fake, adapter } = setup();
+    const domain = entry("subdomains", "spam.example.org");
+    const address = entry("exactAddress", "a@attacker.example");
+    // The first request of the round (the hosting account's domains) fails like a network failure.
+    fake.failNetwork = 1;
+    const done = await sync(adapter, [domain, address], initialMxrouteState("example.com"));
+    expect(fake.entries.has("a@attacker.example")).toBe(true);
+    expect(fake.entries.has("*@spam.example.org")).toBe(false);
+    expect(done.result.applied).toBe(1);
+    expect(done.result.failed.map((f) => [f.entryId, f.error.code])).toEqual([
+      [domain.id, "TRANSIENT"],
+    ]);
+    // The next round writes the domain.
+    const retry = await sync(adapter, [domain, address], done.result.state);
+    expect(fake.entries.has("*@spam.example.org")).toBe(true);
+    expect(retry.result.failed).toEqual([]);
+  });
+
+  it("never writes a free-mail domain or a junk domain", async () => {
+    const { fake, adapter } = setup();
+    const plan = await adapter.plan(
+      [entry("subdomains", "gmail.com"), entry("subdomains", "spam.example.org", "junk")],
+      initialMxrouteState("example.com"),
+    );
+    expect(plan.changes).toEqual([]);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("never refuses a whole domain the hosting account itself holds, nor one under it", async () => {
+    const { fake, adapter } = setup();
+    const done = await sync(
+      adapter,
+      [entry("subdomains", "mail.example.com"), entry("subdomains", "spam.example.org", "junk")],
+      initialMxrouteState("other.example"),
+    );
+    expect(fake.entries.has("*@mail.example.com")).toBe(false);
+    expect(done.result.failed.map((f) => f.error.code)).toContain("REJECTED");
+  });
+
+  it("remembers a write of unknown outcome, so a later read takes it for its own and unblock removes it", async () => {
+    const { fake } = setup();
+    let lost = 1;
+    let t = 0;
+    const client = createMxrouteClient({
+      server: "mx.example.net",
+      username: "exampleuser",
+      getKey: () => Promise.resolve(KEY),
+      fetch: async (input, init) => {
+        const response = await fake.fetch(input, init);
+        if (init?.method === "POST" && lost > 0) {
+          lost -= 1;
+          // Past the round's budget: no read back in this round.
+          t += 60_000;
+          throw new TypeError("fetch failed");
+        }
+        return response;
+      },
+      timeoutMs: 500,
+    });
+    const adapter = new MxrouteAdapter({ accountId: LANE, client, now: () => t });
+    const list = [entry("subdomains", "spam.example.org")];
+    const first = await sync(adapter, list, initialMxrouteState("example.com"));
+    expect(first.result.failed).toHaveLength(1);
+    expect(mxrouteStateHolds(first.result.state, "spam.example.org")).toBe(true);
+    expect(mxrouteStateValues(first.result.state)).toEqual(new Set());
+
+    // Unblocked before any retry: it still comes off.
+    const gone = await sync(adapter, [], first.result.state);
+    expect(gone.result.failed).toEqual([]);
+    expect(fake.entries.has("*@spam.example.org")).toBe(false);
+
+    lost = 1;
+    const again = await sync(adapter, list, initialMxrouteState("example.com"));
+    const retried = await sync(adapter, list, again.result.state);
+    expect(mxrouteStateKeeps(retried.result.state, "spam.example.org")).toBe(false);
+    expect(mxrouteStateValues(retried.result.state)).toEqual(new Set(["spam.example.org"]));
+  });
+
+  it("counts a write whose answer was lost as its own, so unblock removes it", async () => {
+    const { fake } = setup();
+    let lost = true;
+    const client = createMxrouteClient({
+      server: "mx.example.net",
+      username: "exampleuser",
+      getKey: () => Promise.resolve(KEY),
+      fetch: async (input, init) => {
+        const response = await fake.fetch(input, init);
+        if (init?.method === "POST" && lost) {
+          lost = false;
+          throw new TypeError("fetch failed");
+        }
+        return response;
+      },
+      timeoutMs: 500,
+    });
+    const adapter = new MxrouteAdapter({ accountId: LANE, client });
+    const added = await sync(
+      adapter,
+      [entry("subdomains", "spam.example.org")],
+      initialMxrouteState("example.com"),
+    );
+    expect(mxrouteStateHolds(added.result.state, "spam.example.org")).toBe(true);
+  });
+});
+
 describe("MxrouteAdapter round limits and refusals", () => {
   it("stops starting changes after its time budget and keeps the progress made", async () => {
     const { fake } = setup();
@@ -454,15 +652,15 @@ describe("MXroute lane inside the real engine", () => {
     const added = store.add(entry("exactAddress", "spam@example.com"));
     if (!added.ok) throw new Error("add failed");
     store.add(entry("subdomains", "bulk.example"));
-    expect(await engine.sync(LANE)).toMatchObject({ status: "applied", applied: 1 });
+    expect(await engine.sync(LANE)).toMatchObject({ status: "applied", applied: 2 });
     expect(fake.entries.has("spam@example.com")).toBe(true);
-    expect(fake.entries.has("bulk.example")).toBe(false);
+    expect(fake.entries.has("*@bulk.example")).toBe(true);
     expect(await engine.verify(LANE)).toEqual({ accountId: LANE, status: "verified" });
 
     const result = await unblock({ store, engine, accountIds: [LANE] }, added.entry.id);
     expect(result).toMatchObject({ status: "unblocked", accounts: [{ confirmed: true }] });
     expect(fake.entries.has("spam@example.com")).toBe(false);
-    expect(fake.entries.size).toBe(3);
+    expect(fake.entries.size).toBe(4);
     engine.dispose();
     store.close();
   });

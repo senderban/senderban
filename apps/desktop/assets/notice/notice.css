@@ -302,19 +302,13 @@ p {
   background: var(--critical);
   filter: brightness(0.92);
 }
-/* A whole domain is never refused at the server: "Block" stays greyed out, as the greyed tile is (dashed edge survives high contrast). */
+/* While a click runs "Block" is greyed out too (dashed edge survives high contrast). */
 .critical:disabled {
   border-color: var(--line);
   border-style: dashed;
   background: var(--button);
   color: var(--muted);
 }
-.block-note {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .outcome {
   font-size: 13px;
 }
@@ -355,5 +349,55 @@ p {
   :root {
     --muted: var(--fg);
     --line: var(--control-border);
+  }
+}
+
+/* The sent-mail question (.task/sent-unblock.md): the question wraps, the one primary button is filled. */
+.question {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(0.92);
+}
+.btn.primary:disabled {
+  border-color: var(--line);
+  border-style: dashed;
+  background: var(--button);
+  color: var(--muted);
+}
+@media (forced-colors: active) {
+  .btn.primary {
+    border: 2px solid ButtonText;
+  }
+  .btn.primary:disabled {
+    border: 1px dashed GrayText;
+    color: GrayText;
+  }
+}
+
+/* Trust is light green, as on the Recent page (Ali 2026-12-14). The word says it; the colour only helps. */
+.btn[data-act="trust"] {
+  border-color: var(--low);
+  color: var(--low);
+  background: color-mix(in srgb, var(--low) 8%, var(--button));
+}
+@media (forced-colors: active) {
+  .btn[data-act="trust"] {
+    border-color: ButtonBorder;
+    color: ButtonText;
+    background: ButtonFace;
   }
 }

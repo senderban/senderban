@@ -20,7 +20,13 @@ export interface FakeFilter {
 
 export const UNITS = { list: 1, create: 5, delete: 5 } as const;
 /** Quota units Google charges for reading mail (read 2026-10-26 and 2026-11-23, not measured): `getProfile` 1, `history.list` 2, `messages.get` 20, `messages.list` 5. */
-export const MAIL_UNITS = { profile: 1, history: 2, message: 20, inbox: 5 } as const;
+export const MAIL_UNITS = {
+  profile: 1,
+  history: 2,
+  message: 20,
+  inbox: 5,
+  sentList: 5,
+} as const;
 
 export interface FakeMessage {
   readonly id: string;

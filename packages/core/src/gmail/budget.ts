@@ -3,6 +3,7 @@ import type { AdapterErrorCode } from "../adapter.js";
 import { FilterExistsError } from "./client.js";
 import type { GmailFilterClient } from "./client.js";
 import type { GmailInboxClient, GmailMailClient } from "./mail-client.js";
+import type { GmailSentClient } from "./sent-client.js";
 import { Rolling } from "../rolling.js";
 import { MAX_ACCOUNTS } from "../sync/engine.js";
 
@@ -12,7 +13,13 @@ import { MAX_ACCOUNTS } from "../sync/engine.js";
  */
 export const GMAIL_UNITS = { list: 1, create: 5, delete: 5 } as const;
 /** The same for reading new mail (`getProfile`, `history.list`, `messages.get`; read 2026-10-26, the counting fake charges the same). Unit: quota units. */
-export const GMAIL_MAIL_UNITS = { profile: 1, history: 2, message: 20, inbox: 5 } as const;
+export const GMAIL_MAIL_UNITS = {
+  profile: 1,
+  history: 2,
+  message: 20,
+  inbox: 5,
+  sentList: 5,
+} as const;
 
 /**
  * Units one account may spend on filter calls in a minute. Unit: quota units. A usual round is one `list` and 10 rewrites
@@ -69,6 +76,16 @@ export const GMAIL_RECENT_UNITS_PER_ACCOUNT_DAY = 2_050;
 /** Units all Gmail accounts together may spend on the Recent mail view in 24 hours. Unit: quota units. Five first looks a day on each of 50 accounts (MAX_ACCOUNTS) is 51,250; this is the brake for a bug that runs on every account. PROVISIONAL. */
 export const GMAIL_RECENT_UNITS_PER_DAY_ALL = 50_000;
 
+/**
+ * Units one account may spend on reading its SENT mail in 24 hours (`messages.list` 5 every fifth poll = 288 lists = 1,440 a day, and
+ * `messages.get` 20 per new sent mail; "you wrote to someone you blocked", .task/sent-unblock.md S4). Unit: quota units. A window of 24
+ * hourly buckets plus the running one holds up to 25 hours of lists (1,500); 3,000 leaves room for 75 sent mails a day. A line of its
+ * own: a burst of sent mail must not take the reading of new mail (the read lane) away. PROVISIONAL: real sending volume not measured.
+ */
+export const GMAIL_SENT_UNITS_PER_ACCOUNT_DAY = 3_000;
+/** Units all Gmail accounts together may spend on reading sent mail in 24 hours. Unit: quota units. 50 accounts (MAX_ACCOUNTS) at 3,000 is 150,000; the brake for a bug that runs on every account. PROVISIONAL. */
+export const GMAIL_SENT_UNITS_PER_DAY_ALL = 150_000;
+
 export type GmailLimit =
   | "minute"
   | "account-day"
@@ -78,12 +95,15 @@ export type GmailLimit =
   | "read-account-day"
   | "read-all-accounts-day"
   | "recent-account-day"
-  | "recent-all-accounts-day";
+  | "recent-all-accounts-day"
+  | "sent-account-day"
+  | "sent-all-accounts-day";
 /**
  * Which lane a call is paid on: the minute line is shared, the 24-hour lines are not. `poll` is `profile` and `history.list`,
- * `read` is `messages.get` for new mail, `recent` the Recent mail view's `messages.list` and `messages.get`.
+ * `read` is `messages.get` for new mail, `recent` the Recent mail view's `messages.list` and `messages.get`,
+ * `sent` the Sent folder's `messages.list` and `messages.get`.
  */
-export type GmailLane = "filters" | "poll" | "read" | "recent";
+export type GmailLane = "filters" | "poll" | "read" | "recent" | "sent";
 export type GmailOp = keyof typeof GMAIL_UNITS | keyof typeof GMAIL_MAIL_UNITS;
 
 /** Our own limit was reached, before any request left. A `QUOTA_EXCEEDED`, so the adapter and the engine treat it as a rate limit. */
@@ -111,6 +131,8 @@ export interface GmailLimits {
   readonly readAllAccountsDay: number;
   readonly recentPerAccountDay: number;
   readonly recentAllAccountsDay: number;
+  readonly sentPerAccountDay: number;
+  readonly sentAllAccountsDay: number;
 }
 export const GMAIL_LIMITS: GmailLimits = {
   perMinute: GMAIL_UNITS_PER_MINUTE,
@@ -122,6 +144,8 @@ export const GMAIL_LIMITS: GmailLimits = {
   readAllAccountsDay: GMAIL_READ_UNITS_PER_DAY_ALL,
   recentPerAccountDay: GMAIL_RECENT_UNITS_PER_ACCOUNT_DAY,
   recentAllAccountsDay: GMAIL_RECENT_UNITS_PER_DAY_ALL,
+  sentPerAccountDay: GMAIL_SENT_UNITS_PER_ACCOUNT_DAY,
+  sentAllAccountsDay: GMAIL_SENT_UNITS_PER_DAY_ALL,
 };
 
 /** What the log may learn about a call: fixed words and numbers, never an address, a filter id, a token or a Google message. */
@@ -154,6 +178,7 @@ interface AccountWindows {
   readonly pollDay: Rolling;
   readonly readDay: Rolling;
   readonly recentDay: Rolling;
+  readonly sentDay: Rolling;
 }
 
 function checkLimits(limits: GmailLimits): void {
@@ -167,6 +192,8 @@ function checkLimits(limits: GmailLimits): void {
     limits.readAllAccountsDay,
     limits.recentPerAccountDay,
     limits.recentAllAccountsDay,
+    limits.sentPerAccountDay,
+    limits.sentAllAccountsDay,
   ]) {
     if (!Number.isInteger(value) || value < 1)
       throw new RangeError("a Gmail limit must be a whole number of units, 1 or more");
@@ -195,6 +222,7 @@ export class GmailBudgets {
   readonly #allPoll: Rolling;
   readonly #allRead: Rolling;
   readonly #allRecent: Rolling;
+  readonly #allSent: Rolling;
 
   constructor(options: { readonly limits?: GmailLimits; readonly now?: () => number } = {}) {
     this.#limits = options.limits ?? GMAIL_LIMITS;
@@ -204,6 +232,7 @@ export class GmailBudgets {
     this.#allPoll = new Rolling(HOUR_MS, 24, this.#now);
     this.#allRead = new Rolling(HOUR_MS, 24, this.#now);
     this.#allRecent = new Rolling(HOUR_MS, 24, this.#now);
+    this.#allSent = new Rolling(HOUR_MS, 24, this.#now);
   }
 
   #windows(account: string): AccountWindows {
@@ -218,6 +247,7 @@ export class GmailBudgets {
       pollDay: new Rolling(HOUR_MS, 24, this.#now),
       readDay: new Rolling(HOUR_MS, 24, this.#now),
       recentDay: new Rolling(HOUR_MS, 24, this.#now),
+      sentDay: new Rolling(HOUR_MS, 24, this.#now),
     };
     this.#accounts.set(account, created);
     return created;
@@ -259,11 +289,17 @@ export class GmailBudgets {
                 ["read-account-day", windows.readDay, this.#limits.readPerAccountDay],
                 ["read-all-accounts-day", this.#allRead, this.#limits.readAllAccountsDay],
               ]
-            : [
-                ["minute", windows.minute, this.#limits.perMinute],
-                ["recent-account-day", windows.recentDay, this.#limits.recentPerAccountDay],
-                ["recent-all-accounts-day", this.#allRecent, this.#limits.recentAllAccountsDay],
-              ];
+            : lane === "sent"
+              ? [
+                  ["minute", windows.minute, this.#limits.perMinute],
+                  ["sent-account-day", windows.sentDay, this.#limits.sentPerAccountDay],
+                  ["sent-all-accounts-day", this.#allSent, this.#limits.sentAllAccountsDay],
+                ]
+              : [
+                  ["minute", windows.minute, this.#limits.perMinute],
+                  ["recent-account-day", windows.recentDay, this.#limits.recentPerAccountDay],
+                  ["recent-all-accounts-day", this.#allRecent, this.#limits.recentAllAccountsDay],
+                ];
     for (const [limit, window, cap] of checks) {
       const used = window.used();
       if (used + units > cap) throw new GmailBudgetError(limit, used, cap);
@@ -296,6 +332,15 @@ export class GmailBudgets {
     return {
       accountDay: this.#limits.recentPerAccountDay - windows.recentDay.used(),
       allAccountsDay: this.#limits.recentAllAccountsDay - this.#allRecent.used(),
+    };
+  }
+
+  /** Units left on the Sent lane's two 24-hour lines, for the log and for tests. */
+  remainingSent(account: string): { accountDay: number; allAccountsDay: number } {
+    const windows = this.#windows(account);
+    return {
+      accountDay: this.#limits.sentPerAccountDay - windows.sentDay.used(),
+      allAccountsDay: this.#limits.sentAllAccountsDay - this.#allSent.used(),
     };
   }
 
@@ -442,6 +487,29 @@ export class GmailBudgets {
           GMAIL_MAIL_UNITS.message,
           "read",
           () => client.message(id, signal),
+          (value) => (value === "gone" ? "gone" : "ok"),
+        ),
+    };
+  }
+
+  /** The Sent reader with this budget in front of it: the same account `key`, the `sent` lane's own 24-hour lines. */
+  wrapSent(client: GmailSentClient, options: WrapOptions): GmailSentClient {
+    const run = this.#guard(options);
+    return {
+      sentIds: (signal) =>
+        run(
+          "sentList",
+          GMAIL_MAIL_UNITS.sentList,
+          "sent",
+          () => client.sentIds(signal),
+          () => "ok",
+        ),
+      sentMail: (id, signal) =>
+        run(
+          "message",
+          GMAIL_MAIL_UNITS.message,
+          "sent",
+          () => client.sentMail(id, signal),
           (value) => (value === "gone" ? "gone" : "ok"),
         ),
     };

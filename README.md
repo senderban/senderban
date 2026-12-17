@@ -70,12 +70,13 @@ over the score you pick, or the notification asks. It needs a mail server that a
 | ----------------- | ----------------------------------------------------------------------- | ------------ |
 | MXroute           | **Junk**, **Trash**, **Block** (once switched on in Settings), **Mute** | yes          |
 | Other mail server | **Junk**, **Trash**, **Mute**                                           | yes          |
-| Gmail / Workspace | **Trash**, **Mute**                                                     | no           |
+| Gmail / Workspace | **Trash**, **Mute**                                                     | sender only  |
 | Other (IMAP)      | **Junk**, **Trash**, **Mute**                                           | yes          |
 
-On the card in Senderban's window, **Block** is greyed out while **Whole domain** is chosen: a server
-refuses single senders, not a domain. The Windows notification offers a **Domain** button instead, except for
-free mail and your own domain.
+On the card in Senderban's window and in Recent mail, **Block** also works with **Whole domain** chosen: the
+server then refuses the domain. The Windows notification has a **Domain** button, which only moves the domain's
+mail to your default folder. A whole domain is never offered for free mail such as Gmail or Hotmail, or for
+your own domains.
 
 **Other (IMAP)** is no rule on a server: Senderban moves the mail itself, only while it runs. With
 Senderban closed a blocked sender's mail stays in the inbox, and your phone sees it. Blocking someone
@@ -91,8 +92,9 @@ for your whole block list at the next start.
 - A single-address Junk or Block at server entry made on MXroute goes to Trash on Gmail: Gmail
   filters cannot file mail into Spam.
 - Gmail has no whole-domain block: measured, its `from:` search also matches the display name and
-  look-alike domains ([ADR 0009](docs/adr/0009-gmail-account.md)). A whole-domain entry made on
-  MXroute is not applied on Gmail, and the list says so.
+  look-alike domains ([ADR 0009](docs/adr/0009-gmail-account.md)). **Whole domain** puts the domain
+  on your other mailboxes and only the sender you clicked on Gmail, and the result and the list say
+  so. With Gmail accounts alone, **Whole domain** is not offered.
 - Your own addresses are never blocked, and a whole-domain block never covers your own mail domain.
 
 It is not an email client. It does not send, sync, search or download message bodies.
@@ -105,6 +107,11 @@ It is not an email client. It does not send, sync, search or download message bo
   kept in memory only. No message body. Nothing is sent to a Senderban server (there is none). An **Other (IMAP)** mailbox is the
   exception to "newly arrived": to clear past mail, Senderban reads the sender of older messages in
   that inbox, up to 30 days back and 50,000 messages, on your device. It keeps only what it moves.
+  From 0.4.3, only after you turn it on (asked once at start; a switch in Settings), it also reads the recipients (To, Cc,
+  Bcc), send time and `Auto-Submitted` header of **new mail in your Sent folder**, on your device, to unblock an address
+  you wrote to in To (with Undo) and to ask about the rest (Gmail `gmail.metadata`, Outlook `Mail.ReadBasic`, IMAP a short
+  second sign-in to Sent). Nothing while it is off or nothing is blocked. Kept in memory; **Keep blocked** and **Undo**
+  store that one address locally.
 - **Writes:** rules on your mail provider, tagged as Senderban's own, and it leaves rules you created
   alone. The exception is the MXroute blacklist, which has no tag: Unblock removes an address there
   even if you had listed it yourself. An **Other (IMAP)** mailbox gets no rule: Senderban moves mail

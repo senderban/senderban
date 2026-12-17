@@ -19,8 +19,13 @@ address is refused and kept nowhere until the person unblocks it. So:
    mail leaves no copy. A click that carries no choice uses the default action, so it never refuses mail. Amended 2026-11-10: the
    toast has one button per effect (ADR 0007), so there is nothing to pre-select. The same switch now decides whether the red
    **Block** button is on the toast at all: off by default, and with it off a toast cannot refuse mail.
-2. Single addresses only. A whole domain is never refused at the server (its reach on the blacklist is not measured):
-   `blockPending` refuses `reject` for the domain scope and the domain button turns it into the default action.
+2. Addresses and whole domains. Amended 2026-12-14 at the owner's request: a domain goes out as `*@domain`, measured on
+   one MXroute account (mail from a sender on that domain was stopped, and arrived once the entry was removed; both
+   mailboxes on the same server). **Not measured:** whether it reaches subdomains, and the text of the refusal. Never a
+   free-mail domain, a public suffix or the person's own domain (`blockableDomain`). The person's Senderban window and
+   Recent mail offer it; the Windows toast's "Domain" button still goes to the default folder. A domain entry that was
+   already on the blacklist is the person's: it is never removed (kept apart in the lane state). If the app dies between
+   the write and saving the state, that entry is later read as the person's and stays after Unblock.
 3. Never for one of the person's own login addresses, nor for an address on the mail domain of any configured account (a
    subdomain counts; a freemail domain such as gmail.com does not count as owned, only the full login address does). The blacklist
    is shared by every mailbox of the account, and From can be forged: one click on a forged mail from a colleague would bounce
@@ -28,8 +33,8 @@ address is refused and kept nowhere until the person unblocks it. So:
    the same MXroute account that no Senderban account logs in with is unknown to the app, so a forged address on it can still be
    refused. It needs the person to pick "Block at server" on that mail, or to have turned on "Block at server when the mailbox can" and
    click (ADR 0015); Junk is the default.
-4. Only addresses the blacklist takes as a single entry (`canRefuseAtServer`: its own pattern, no `*`, no leading `@`). One
-   predicate is shared by the adapter, the client, the toast and the block action.
+4. Only addresses the blacklist takes as a single entry (`canRefuseAtServer`: its own pattern, no `*`, no leading `@`), and
+   domains that may be refused (`canRefuseDomainAtServer`). The client writes and deletes no other form.
 5. Off unless the person added an MXroute API key and switched the option on (Accounts). Switching it off takes back only what
    Senderban added.
 
@@ -51,3 +56,15 @@ per (server, user, domain), not per account, so 50 accounts on one domain still 
 ## Open
 
 Whether MXroute puts a forged own-domain mail past its own checks is not measured; item 3 does not depend on it.
+
+## Amendment 2026-12-14: whole-domain entries
+
+- A whole-domain Block asks twice, since refused mail does not come back (an owner's customer was blocked with one click):
+  Recent mail shows a dialog drawn by the main process with Cancel as the default; the notification card, which never takes
+  focus, asks for a second click at least 500 ms after the first.
+- The blacklist counts for every domain of the hosting account, so a domain the account hosts (`GET /domains`), one under it or
+  above it, is never written whole, whether or not a mailbox of it was added. If that list cannot be read, no domain is written.
+- A `*@domain` write whose answer was lost and could not be read back is remembered (`attempted`): found later it is Senderban's
+  own, and an Unblock takes it off. One that was on the list before any write of ours is the person's: it is left there and
+  the Unblock says so.
+- A lane state that names a domain carries `domainRules`, so an older build refuses the state instead of deleting the wrong entry.

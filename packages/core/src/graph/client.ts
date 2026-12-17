@@ -4,6 +4,8 @@ import { parseAddress } from "../address.js";
 import { createBearerCaller } from "../oauth/bearer.js";
 import type { BearerCall, BearerRequest } from "../oauth/bearer.js";
 import { OVERSIZE } from "../oauth/http.js";
+import { SentMailSchema, recipientsOf } from "../sent/match.js";
+import type { SentMail } from "../sent/match.js";
 import { RECENT_MAX, keptFromName, sanitizeSubject } from "../watcher/watcher.js";
 
 /** Microsoft Graph v1.0, `mailFolder` and `messageRule` (read 2026-10-31, https://learn.microsoft.com/en-us/graph/api/resources/messagerule). Fixed host. */
@@ -17,6 +19,14 @@ export const GRAPH_JUNK_URL =
  */
 export const GRAPH_INBOX_DELTA_URL =
   "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta";
+/**
+ * New mail of the Sent Items folder, the same `message: delta` on the well-known folder name `sentitems`. Measured 2026-12-15 on a
+ * personal account with `Mail.ReadBasic`: 200, `toRecipients` and `sentDateTime` come back, `internetMessageHeaders` does not
+ * (so `Auto-Submitted` cannot be read), and `$filter=sentDateTime ge` is refused (400 ErrorInvalidUrlQuery) while
+ * `$filter=receivedDateTime ge` is taken. Fixed host.
+ */
+export const GRAPH_SENT_DELTA_URL =
+  "https://graph.microsoft.com/v1.0/me/mailFolders/sentitems/messages/delta";
 
 /** One request to Graph: connect, answer and body. Unit: milliseconds. */
 /**
@@ -139,6 +149,20 @@ const DeltaEntry = z.looseObject({
   from: Recipient.nullish(),
 });
 
+/** What a Sent Items delta asks for: the recipients and the times, never the subject or the body. Fixed: the token keeps them. */
+const SENT_DELTA_SELECT = "toRecipients,ccRecipients,bccRecipients,sentDateTime,receivedDateTime";
+/** Recipients one list of a delta entry may hold before the entry is not trusted. Unit: recipients. The body cap bounds the rest. */
+const SENT_LIST_MAX = 1_000;
+const SentEntry = z.looseObject({
+  id: z.string().regex(GRAPH_ID),
+  "@removed": z.unknown().optional(),
+  sentDateTime: z.string().max(DELTA_TIME_MAX_CHARS).nullish(),
+  receivedDateTime: z.string().max(DELTA_TIME_MAX_CHARS).nullish(),
+  toRecipients: z.array(Recipient).max(SENT_LIST_MAX).nullish(),
+  ccRecipients: z.array(Recipient).max(SENT_LIST_MAX).nullish(),
+  bccRecipients: z.array(Recipient).max(SENT_LIST_MAX).nullish(),
+});
+
 export interface GraphMail {
   /** Graph's message id. Never shown. */
   readonly id: string;
@@ -150,6 +174,15 @@ export interface GraphMail {
   readonly receivedMs: number;
   /** As `IncomingMessage.fromName`: the sender's display name, bounded; absent when none. Display only. */
   readonly fromName?: string;
+}
+
+/** One page of the Sent Items delta: the mails sent, as `SentMail` (`automated` is always false: Graph does not give that header). */
+export interface GraphSentPage {
+  readonly mails: readonly SentMail[];
+  /** Entries that could not be read. Deletions and changes are not mail and are not counted. */
+  readonly unreadable: number;
+  readonly link: string;
+  readonly more: boolean;
 }
 
 export interface GraphDeltaPage {
@@ -183,6 +216,11 @@ export class DeltaTooLargeError extends AdapterError {
 export interface GraphMailClient {
   /** One page of mail that came in. `from` a link is the next page or round; `from` a time starts a round with no mail from before it. */
   delta(from: GraphDeltaFrom, signal?: AbortSignal): Promise<GraphDeltaPage>;
+}
+
+export interface GraphSentClient {
+  /** One page of mail that went out; `from` as `GraphMailClient.delta`. Needs only `Mail.ReadBasic`. */
+  sentDelta(from: GraphDeltaFrom, signal?: AbortSignal): Promise<GraphSentPage>;
 }
 
 /** The newest Inbox mail, for the Recent mail view: one request. */
@@ -267,6 +305,7 @@ export type GraphCall = BearerCall<
   | "rule-delete"
   | "mail-delta"
   | "mail-recent"
+  | "sent-delta"
 >;
 
 export interface GraphClientOptions {
@@ -400,7 +439,36 @@ function readDeltaEntry(entry: unknown): GraphMail | "skip" | "unreadable" {
   };
 }
 
-export function createGraphClient(options: GraphClientOptions): GraphClient & GraphRecentClient {
+/** The first request of a Sent Items round. `receivedDateTime`, not `sentDateTime`: Graph refuses a filter on the latter (see GRAPH_SENT_DELTA_URL). */
+function sentDeltaStartUrl(sinceMs: number): string {
+  const since = new Date(sinceMs).toISOString().replace(/\.[0-9]{3}Z$/u, "Z");
+  return `${GRAPH_SENT_DELTA_URL}?changeType=created&$select=${SENT_DELTA_SELECT}&$filter=receivedDateTime+ge+${since}`;
+}
+
+function readSentEntry(entry: unknown): SentMail | "skip" | "unreadable" {
+  const parsed = SentEntry.safeParse(entry);
+  if (!parsed.success) return "unreadable";
+  const data = parsed.data;
+  const time = data.sentDateTime ?? data.receivedDateTime;
+  // A deletion, or a change that names only what changed.
+  if ("@removed" in data || time === null || time === undefined) return "skip";
+  const mail = SentMailSchema.safeParse({
+    id: data.id,
+    sentAt: Date.parse(time),
+    recipients: recipientsOf(
+      [data.toRecipients, data.ccRecipients, data.bccRecipients].flatMap((list) =>
+        (list ?? []).map((one) => one.emailAddress.address),
+      ),
+    ),
+    to: recipientsOf((data.toRecipients ?? []).map((one) => one.emailAddress.address)),
+    automated: false,
+  });
+  return mail.success ? mail.data : "unreadable";
+}
+
+export function createGraphClient(
+  options: GraphClientOptions,
+): GraphClient & GraphRecentClient & GraphSentClient {
   const now = options.now ?? Date.now;
   const call = createBearerCaller<GraphCall["op"]>({
     who: "Microsoft",
@@ -624,6 +692,57 @@ export function createGraphClient(options: GraphClientOptions): GraphClient & Gr
         else if (one !== "skip") mail.push(one);
       }
       return { mail, unreadable, link, more: next !== undefined };
+    },
+
+    async sentDelta(from, signal) {
+      const stored = "link" in from;
+      if (stored ? !isDeltaLink(from.link) : !Number.isFinite(from.sinceMs)) {
+        throw new AdapterError("REJECTED", "the mail position is not a valid value");
+      }
+      let answer: { status: number; json: unknown };
+      try {
+        answer = await send(
+          "sent-delta",
+          "sent delta",
+          {
+            method: "GET",
+            url: stored ? from.link : sentDeltaStartUrl(from.sinceMs),
+            headers: { Prefer: `odata.maxpagesize=${String(GRAPH_DELTA_PAGE_SIZE)}` },
+          },
+          GRAPH_BODY_MAX_BYTES,
+          signal,
+        );
+      } catch (error) {
+        if (
+          error instanceof AdapterError &&
+          error.code === "TRANSIENT" &&
+          error.message.includes(OVERSIZE)
+        ) {
+          throw new DeltaTooLargeError();
+        }
+        throw error;
+      }
+      const { status, json } = answer;
+      if (stored && (status === 404 || status === 410 || DELTA_LOST.test(errorCode(json) ?? ""))) {
+        throw new DeltaExpiredError();
+      }
+      if (status !== 200) throw failure(status, json, "sent delta");
+      const parsed = DeltaAnswer.safeParse(json);
+      if (!parsed.success) throw malformed("sent delta");
+      const next = parsed.data["@odata.nextLink"];
+      const round = parsed.data["@odata.deltaLink"];
+      const link = next ?? round;
+      if (link === undefined || (next !== undefined && round !== undefined) || !isDeltaLink(link)) {
+        throw malformed("sent delta");
+      }
+      const mails: SentMail[] = [];
+      let unreadable = 0;
+      for (const entry of parsed.data.value) {
+        const one = readSentEntry(entry);
+        if (one === "unreadable") unreadable += 1;
+        else if (one !== "skip") mails.push(one);
+      }
+      return { mails, unreadable, link, more: next !== undefined };
     },
 
     async recent(max, signal) {

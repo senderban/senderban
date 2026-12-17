@@ -1,7 +1,12 @@
 import { AdapterError } from "../adapter.js";
 import { Rolling } from "../rolling.js";
 import { MAX_ACCOUNTS } from "../sync/engine.js";
-import type { GraphMailClient, GraphRecentClient, GraphRuleClient } from "./client.js";
+import type {
+  GraphMailClient,
+  GraphRecentClient,
+  GraphRuleClient,
+  GraphSentClient,
+} from "./client.js";
 
 /**
  * Requests one account may make in a minute. Unit: requests. An `uninstall` of the most rules a lane holds (GRAPH_MAX_RULES = 200)
@@ -37,6 +42,15 @@ export const GRAPH_RECENT_REQUESTS_PER_ACCOUNT_DAY = 300;
 /** Requests all accounts together may make for the Recent mail view in 24 hours. Unit: requests. 50 accounts (MAX_ACCOUNTS) at 300 are 15,000. */
 export const GRAPH_RECENT_REQUESTS_PER_DAY_ALL = 15_000;
 
+/**
+ * Requests one account may make in 24 hours to read its SENT mail ("you wrote to someone you blocked", .task/sent-unblock.md S4). Unit:
+ * requests. One delta every fifth poll is 288 a day, and a page after a burst of sent mail adds little; a window of 24 hourly buckets plus
+ * the running one holds up to 25 hours (300). 400 leaves a third for pages. A line of its own: Sent must never eat the poll's. PROVISIONAL.
+ */
+export const GRAPH_SENT_REQUESTS_PER_ACCOUNT_DAY = 400;
+/** Requests all accounts together may make for Sent in 24 hours. Unit: requests. 50 accounts (MAX_ACCOUNTS) at 400 are 20,000. */
+export const GRAPH_SENT_REQUESTS_PER_DAY_ALL = 20_000;
+
 export type GraphLimit =
   | "minute"
   | "account-day"
@@ -44,8 +58,11 @@ export type GraphLimit =
   | "poll-account-day"
   | "poll-all-accounts-day"
   | "recent-account-day"
-  | "recent-all-accounts-day";
-export type GraphOp = "junk" | "list" | "create" | "update" | "delete" | "delta" | "recent";
+  | "recent-all-accounts-day"
+  | "sent-account-day"
+  | "sent-all-accounts-day";
+export type GraphOp =
+  "junk" | "list" | "create" | "update" | "delete" | "delta" | "recent" | "sentDelta";
 
 /** Our own limit was reached, before any request left. A `QUOTA_EXCEEDED`, so the adapter treats it as a rate limit. */
 export class GraphBudgetError extends AdapterError {
@@ -84,6 +101,10 @@ export const GRAPH_RECENT_LIMITS: GraphPollLimits = {
   perAccountDay: GRAPH_RECENT_REQUESTS_PER_ACCOUNT_DAY,
   allAccountsDay: GRAPH_RECENT_REQUESTS_PER_DAY_ALL,
 };
+export const GRAPH_SENT_LIMITS: GraphPollLimits = {
+  perAccountDay: GRAPH_SENT_REQUESTS_PER_ACCOUNT_DAY,
+  allAccountsDay: GRAPH_SENT_REQUESTS_PER_DAY_ALL,
+};
 
 /** What the log may learn about a refusal: fixed words and numbers, never an address, a rule id or a token. */
 export interface GraphBudgetEvent {
@@ -102,6 +123,7 @@ interface AccountWindows {
   readonly day: Rolling;
   readonly pollDay: Rolling;
   readonly recentDay: Rolling;
+  readonly sentDay: Rolling;
 }
 
 export interface GraphWrapOptions {
@@ -124,12 +146,15 @@ export class GraphBudgets {
   readonly #pollAll: Rolling;
   readonly #recentLimits: GraphPollLimits;
   readonly #recentAll: Rolling;
+  readonly #sentLimits: GraphPollLimits;
+  readonly #sentAll: Rolling;
 
   constructor(
     options: {
       readonly limits?: GraphLimits;
       readonly pollLimits?: GraphPollLimits;
       readonly recentLimits?: GraphPollLimits;
+      readonly sentLimits?: GraphPollLimits;
       readonly now?: () => number;
     } = {},
   ) {
@@ -140,7 +165,14 @@ export class GraphBudgets {
     this.#pollAll = new Rolling(HOUR_MS, 24, this.#now);
     this.#recentLimits = options.recentLimits ?? GRAPH_RECENT_LIMITS;
     this.#recentAll = new Rolling(HOUR_MS, 24, this.#now);
-    for (const value of [this.#recentLimits.perAccountDay, this.#recentLimits.allAccountsDay]) {
+    this.#sentLimits = options.sentLimits ?? GRAPH_SENT_LIMITS;
+    this.#sentAll = new Rolling(HOUR_MS, 24, this.#now);
+    for (const value of [
+      this.#recentLimits.perAccountDay,
+      this.#recentLimits.allAccountsDay,
+      this.#sentLimits.perAccountDay,
+      this.#sentLimits.allAccountsDay,
+    ]) {
       if (!Number.isInteger(value) || value < 1)
         throw new RangeError("a Microsoft limit must be a whole number of requests, 1 or more");
     }
@@ -157,6 +189,7 @@ export class GraphBudgets {
       day: new Rolling(HOUR_MS, 24, this.#now),
       pollDay: new Rolling(HOUR_MS, 24, this.#now),
       recentDay: new Rolling(HOUR_MS, 24, this.#now),
+      sentDay: new Rolling(HOUR_MS, 24, this.#now),
     };
     this.#accounts.set(account, created);
     return created;
@@ -203,6 +236,41 @@ export class GraphBudgets {
       ["recent-account-day", windows.recentDay, this.#recentLimits.perAccountDay],
       ["recent-all-accounts-day", this.#recentAll, this.#recentLimits.allAccountsDay],
     ]);
+  }
+
+  /** One request that reads the Sent folder: on the shared minute, and on Sent's own day lines. */
+  chargeSent(account: string): void {
+    const windows = this.#windows(account);
+    this.#take([
+      ["minute", windows.minute, this.#limits.perMinute],
+      ["sent-account-day", windows.sentDay, this.#sentLimits.perAccountDay],
+      ["sent-all-accounts-day", this.#sentAll, this.#sentLimits.allAccountsDay],
+    ]);
+  }
+
+  /** Requests left on the Sent lines, for the log and for tests. */
+  remainingSent(account: string): { accountDay: number; allAccountsDay: number } {
+    const windows = this.#windows(account);
+    return {
+      accountDay: this.#sentLimits.perAccountDay - windows.sentDay.used(),
+      allAccountsDay: this.#sentLimits.allAccountsDay - this.#sentAll.used(),
+    };
+  }
+
+  /** The Sent reader with this budget in front of it. */
+  wrapSent(client: GraphSentClient, options: GraphWrapOptions): GraphSentClient {
+    return {
+      sentDelta: async (from, signal) => {
+        this.#paid(
+          () => {
+            this.chargeSent(options.key);
+          },
+          "sentDelta",
+          options,
+        );
+        return client.sentDelta(from, signal);
+      },
+    };
   }
 
   /** Requests left on the Recent mail lines, for the log and for tests. */

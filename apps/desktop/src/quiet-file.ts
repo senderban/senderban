@@ -17,13 +17,15 @@ const FILE_MAX_BYTES = QUIET_MAX * ((QUIET_ENTRY_MAX + SOURCE_MAX) * 4 + 64) + 6
 type Rows = ReadonlyMap<string, string | undefined>;
 
 // A file another program holds for a moment (a scanner, a backup: EBUSY, EPERM) is read again, not set aside: 3 tries, 250 ms
-// apart, at start only. Unit: tries, milliseconds.
+// apart, at start and then before each block click while the file stays unread (`retry`): while it is locked, a block click waits at
+// least 2 x 250 ms = 0.5 s and does 3 reads; no timer, nothing runs between clicks. Unit: tries, milliseconds.
 const READ_TRIES = 3;
 const READ_RETRY_MS = 250;
 
 /**
- * The "Don't ask again" list (ADR 0016). Scale: one read at start, one write per click, a lookup in memory per announced mail. Saves
- * wait for each other, so two quick clicks cannot lose one. Each value keeps the mailbox it was chosen in, for the page's filter only.
+ * The "Don't ask again" list (ADR 0016). Scale: one read at start (3 more while it stays unread, per block click), one write per
+ * click (`removeMany`: one write however many values), a lookup in memory per announced mail. Saves wait for each other, so two
+ * quick clicks cannot lose one. Each value keeps the mailbox it was chosen in, for the page's filter only.
  */
 export class QuietStore {
   readonly #path: string;
@@ -35,7 +37,11 @@ export class QuietStore {
   // Set while the file is there but could not be opened or moved aside: a change reads it first, so a click never writes over it.
   #unopened: ((reason: string) => void) | null = null;
 
-  constructor(path: string, retryMs: number = READ_RETRY_MS) {
+  /** The list's page name, for the one error a person can meet. The Trusted senders list is a second one (ADR 0022). */
+  readonly #name: string;
+
+  constructor(path: string, retryMs: number = READ_RETRY_MS, name = "Muted senders") {
+    this.#name = name;
     this.#path = path;
     this.#retryMs = retryMs;
   }
@@ -43,6 +49,29 @@ export class QuietStore {
   /** The values, for the lookup on every announced mail. */
   get entries(): ReadonlySet<string> {
     return this.#entries;
+  }
+
+  /**
+   * False while the file is there but could not be opened or moved aside: who is on the list is unknown, which is not the same as an
+   * empty list. The Trusted senders list is a gate for blocks (ADR 0022): an unreadable one refuses them (`retry` first).
+   */
+  get readable(): boolean {
+    return this.#unopened === null;
+  }
+
+  /**
+   * Reads an unopened file again, in line with the writes, so it never races one. Resolves with whether the list is known after it.
+   * Nothing to read: no file access at all. The callback given to `load` is kept: a retry reports the same reasons.
+   */
+  retry(): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const unopened = this.#unopened;
+      if (unopened !== null) await this.load(unopened);
+      return this.#unopened === null;
+    };
+    const result = this.#queue.then(run, run);
+    this.#queue = result.catch(() => undefined);
+    return result;
   }
 
   /** What the page lists, in the order they were added. */
@@ -106,10 +135,15 @@ export class QuietStore {
   }
 
   remove(value: string): Promise<boolean> {
+    return this.removeMany([value]);
+  }
+
+  /** Several values in one write, so a click that takes off an address and a domain costs one file write, not one per value. */
+  removeMany(values: readonly string[]): Promise<boolean> {
     return this.#change((current) => {
-      if (!current.has(value)) return { next: null, result: true };
+      if (!values.some((value) => current.has(value))) return { next: null, result: true };
       const next = new Map(current);
-      next.delete(value);
+      for (const value of values) next.delete(value);
       return { next, result: true };
     });
   }
@@ -125,7 +159,7 @@ export class QuietStore {
       const unopened = this.#unopened;
       if (unopened !== null) {
         await this.load(unopened);
-        if (this.#unopened !== null) throw new Error("the Muted senders file could not be opened");
+        if (this.#unopened !== null) throw new Error(`the ${this.#name} file could not be opened`);
       }
       const { next, result } = plan(this.#rows);
       if (next !== null) {

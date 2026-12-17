@@ -192,7 +192,7 @@ export class Toasts {
       );
     } catch (error) {
       this.#handlers.onError("toast:choose", error);
-      return { tone: "error", text: "Something went wrong. See the log." };
+      return { tone: "error", text: "Failed. See the log." };
     }
   }
 
@@ -245,7 +245,7 @@ export class Toasts {
       );
     } catch (error) {
       this.#handlers.onError("toast:choose", error);
-      result = { tone: "error", text: "Something went wrong. See the log." };
+      result = { tone: "error", text: "Failed. See the log." };
     } finally {
       this.#busy.delete(id);
     }
