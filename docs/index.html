@@ -39,7 +39,7 @@
         "url": "https://senderban.com/",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows",
-        "softwareVersion": "0.4.0",
+        "softwareVersion": "0.4.3",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "downloadUrl": "https://github.com/senderban/senderban/releases/latest",
         "installUrl": "https://apps.microsoft.com/detail/9P73H1CNW9ZP",
@@ -186,7 +186,8 @@
               <p>
                 A card at the bottom right shows the sender's name and domain, the subject, From and
                 To and, where the server adds one, the spam score. The text of the mail is never
-                read. Missed it? Recent mail lists the newest mail with the same buttons.
+                read. Missed it? Recent mail lists the newest mail with the same buttons and a
+                search box.
               </p>
             </li>
             <li>
@@ -217,6 +218,21 @@
               </p>
             </div>
             <div>
+              <h3>Trust</h3>
+              <p>
+                A sender or a whole domain you trust cannot be blocked, by you or by a slip of the
+                mouse. Trust it from a notification, Recent mail or Blocked senders; the Trusted
+                senders page lists them.
+              </p>
+            </div>
+            <div>
+              <h3>Unblock the people you write to</h3>
+              <p>
+                Off until you turn it on. When you write to a blocked address, Senderban lifts the
+                block and a card offers Undo. Cc, Bcc and whole domains ask instead.
+              </p>
+            </div>
+            <div>
               <h3>Spam filter per mailbox</h3>
               <p>
                 On a mail server that scores spam, pick a score: the server moves mail at or over
@@ -243,25 +259,37 @@
           </p>
           <div class="shots">
             <figure>
-              <img
-                src="/assets/shots/home-light.webp"
-                width="1109"
-                height="754"
-                loading="lazy"
-                decoding="async"
-                alt="The Home view with sample data: 27 senders blocked, a bar for each of the last 12 weeks, Watch, Blocks and Servers status lines, four mailboxes watching and the four newest blocks."
-              />
+              <picture>
+                <source
+                  srcset="/assets/shots/home-dark.webp"
+                  media="(prefers-color-scheme: dark)"
+                />
+                <img
+                  src="/assets/shots/home-light.webp"
+                  width="1109"
+                  height="754"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The Home view with sample data: 27 senders blocked, a bar for each of the last 12 weeks, Watch, Blocks and Servers status lines, four mailboxes watching and the four newest blocks."
+                />
+              </picture>
               <figcaption>Home</figcaption>
             </figure>
             <figure>
-              <img
-                src="/assets/shots/senders-light.webp"
-                width="1109"
-                height="754"
-                loading="lazy"
-                decoding="async"
-                alt="The Blocked senders view with sample data: a filter, an account choice, counts for at server, Junk and Trash, and each block with the mailbox it was made from, where the mail goes, the date and an Unblock button."
-              />
+              <picture>
+                <source
+                  srcset="/assets/shots/blocked-dark.webp"
+                  media="(prefers-color-scheme: dark)"
+                />
+                <img
+                  src="/assets/shots/blocked-light.webp"
+                  width="1109"
+                  height="754"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The Blocked senders view with sample data: a filter, an account choice, counts for at server, Junk and Trash, and each block with the mailbox it was made from, where the mail goes, the date, an Unblock button and a Trust button."
+                />
+              </picture>
               <figcaption>Blocked senders</figcaption>
             </figure>
           </div>
@@ -351,7 +379,10 @@
               0.3.3, the time the server received it, on your device. From version 0.4.0, when you
               open the Recent mail page, the same fields of the 10 newest messages in each inbox,
               kept in memory only. On a plain IMAP mailbox it also reads the sender of the last 30
-              days of the Inbox when you block someone, and keeps nothing of them.
+              days of the Inbox when you block someone, and keeps nothing of them. From version
+              0.4.3, only if you turn on unblocking the people you write to, it also reads the
+              recipients and send time of new mail in your Sent folder, never its subject or body,
+              and nothing while nothing is blocked.
             </li>
             <li>
               Never reads message bodies. There is no Senderban server, no account and no tracking.

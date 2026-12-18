@@ -10,17 +10,22 @@ Block a sender once, from the new-mail notification, on every mail account you o
 
 <picture>
   <source srcset="docs/assets/shots/notice-dark.webp" media="(prefers-color-scheme: dark)">
-  <img src="docs/assets/shots/notice-light.webp" width="402" alt="Two new-mail cards in Senderban's window, sample data: one with a spam score, Only this sender or Whole domain, and Junk, Trash, Block and Mute; a Gmail one with Trash and Mute and a note that Gmail has no whole-domain option.">
+  <img src="docs/assets/shots/notice-light.webp" width="402" alt="Two cards in Senderban's window, sample data: a new-mail card with a spam score, the Sender and Domain boxes, and Junk, Trash, Block, Mute and Trust; below it an Unblocked card, shown after writing to a blocked address, with an Undo button.">
 </picture>
 
 <picture>
   <source srcset="docs/assets/shots/recent-dark.webp" media="(prefers-color-scheme: dark)">
-  <img src="docs/assets/shots/recent-light.webp" width="720" alt="The Recent mail view: six sample mails from four mailboxes, five with the buttons their notification offers, and the marks Not notified, Muted and Blocked.">
+  <img src="docs/assets/shots/recent-light.webp" width="720" alt="The Recent mail view: six sample mails from four mailboxes, a search box, the buttons their notification offers, and the marks Not notified, Trusted and Blocked, with Unblock and Trust on blocked senders.">
 </picture>
 
 <picture>
   <source srcset="docs/assets/shots/blocked-dark.webp" media="(prefers-color-scheme: dark)">
-  <img src="docs/assets/shots/blocked-light.webp" width="720" alt="The Blocked senders view: 27 sample blocks from four mailboxes, each with the mailbox it came from, where the mail goes, what Gmail and Outlook do with a whole-domain block, and an Unblock button.">
+  <img src="docs/assets/shots/blocked-light.webp" width="720" alt="The Blocked senders view: 27 sample blocks from four mailboxes, each with the mailbox it came from, where the mail goes, what Gmail and Outlook do with a whole-domain block, and Unblock and Trust buttons.">
+</picture>
+
+<picture>
+  <source srcset="docs/assets/shots/trusted-dark.webp" media="(prefers-color-scheme: dark)">
+  <img src="docs/assets/shots/trusted-light.webp" width="720" alt="The Trusted senders view: five sample senders and domains that cannot be blocked, with a box to add one, a filter and a Remove button on each.">
 </picture>
 
 <picture>
@@ -61,8 +66,12 @@ in webmail and in whichever mail client you use. The block list is shared by all
 warning or a failure shows as a notification, and every block can be undone in the **Blocked senders**
 window. **Settings** picks the default action, whether a block that worked is confirmed, and how long
 new-mail notifications stay on screen. **Recent mail** lists the newest mail of each mailbox with the
-same buttons, so a notification you missed can still be answered. **Mute** stops the questions about a
+same buttons and a search box, so a notification you missed can still be answered; a sender you already blocked
+is marked **Blocked** there, with **Unblock** and **Trust**. **Mute** stops the questions about a
 sender without blocking it; the **Muted senders** page lists those senders, filters them and can take them back.
+**Trust** (0.4.3) makes a sender or a whole domain impossible to block; the **Trusted senders** page lists them.
+Optionally (off until you turn it on), when you write to a blocked address, Senderban lifts the block and a card
+offers **Undo**.
 Each mailbox on a mail server can also have a **spam filter** in **Accounts**: the server moves mail at or
 over the score you pick, or the notification asks. It needs a mail server that adds a spam score.
 
