@@ -396,8 +396,9 @@
           <ul>
             <li>
               <strong>No domain block.</strong> A whole-domain entry made on another account, such
-              as an MXroute mailbox, is not applied on Gmail, and the list shows
-              <strong>Gmail: not applied</strong>.
+              as an MXroute mailbox, is not applied on Gmail as a domain, and the list shows
+              <strong>Not on Gmail</strong>, or <strong>Gmail: 1 address only</strong> where Gmail
+              holds a single-address filter for one of that domain's senders.
             </li>
             <li>
               <strong>No Spam.</strong> A filter cannot file mail into Spam: the Gmail API refused
@@ -425,13 +426,13 @@
                 height="754"
                 loading="lazy"
                 decoding="async"
-                alt="Senderban's Blocked senders window with sample data: the two domain entries read Gmail: not applied, the three single addresses read Gmail: Trash."
+                alt="Senderban's Blocked senders window with sample data: the whole-domain entry reads Gmail: 1 address only, the single addresses read Gmail: Trash."
               />
             </picture>
             <figcaption>
-              The Blocked senders window, Senderban v0.2.0, sample data: domain entries read
-              <strong>Gmail: not applied</strong>, single addresses <strong>Gmail: Trash</strong>.
-              Source:
+              The Blocked senders window, Senderban v0.4.3, sample data: a whole-domain entry reads
+              <strong>Gmail: 1 address only</strong>, single addresses
+              <strong>Gmail: Trash</strong>. Source:
               <a href="https://github.com/senderban/senderban/blob/main/README.md"
                 >Senderban README</a
               >.
