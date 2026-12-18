@@ -619,7 +619,7 @@ h1 {
 }
 .toast-buttons {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 0.5rem;
 }
 .toast-buttons span {
@@ -629,6 +629,11 @@ h1 {
   border-radius: 4px;
   background: var(--toast-control);
   border: 1px solid var(--toast-control-border);
+}
+/* Trust is light green on the real card too; the word says it, the colour only helps. */
+.toast-buttons .trust {
+  border-color: var(--ok);
+  color: var(--ok);
 }
 
 /* Sections */
